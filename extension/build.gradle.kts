@@ -36,7 +36,7 @@ tasks.test {
 
 // One self-contained jar to load in Burp: our classes + the Kotlin stdlib.
 tasks.jar {
-    archiveFileName.set("bwrp-bridge.jar")
+    archiveFileName.set("bwrp-mcp.jar")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from(configurations.runtimeClasspath.map { cp -> cp.map { if (it.isDirectory) it else zipTree(it) } })
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/9/module-info.class")

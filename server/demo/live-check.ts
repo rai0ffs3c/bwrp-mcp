@@ -1,4 +1,4 @@
-// End-to-end check against a running Burp with the bwrp bridge extension loaded.
+// End-to-end check against a running Burp with the Bwrp MCP extension loaded.
 // Goes through the real MCP server over stdio. Prints aggregate numbers only: no hosts,
 // paths or message content, so it is safe to run on an engagement project.
 //

@@ -7,8 +7,8 @@ never truncated at the source, and absence claims come with coverage numbers.
 Status: **M4** (hardening, large projects, packaging). Script execution runs in a worker
 thread under a watchdog, so host-side work that never ends (a catastrophic regex) costs one
 TIMEOUT, not the server. On a synthetic 100,000-item project (1.1 GB of messages) a new
-session opens in 0.35 s and an exhaustive absence check over all bodies takes about 4 s. The Burp bridge
-extension (Kotlin) serves byte-exact proxy history and records Repeater/Intruder/Scanner
+session opens in 0.35 s and an exhaustive absence check over all bodies takes about 4 s. The Burp
+extension, Bwrp MCP (Kotlin), serves byte-exact proxy history and records Repeater/Intruder/Scanner
 traffic; messages over 1 MiB are deferred (head + true length; body read by range). The
 MCP server mirrors it into a SQLite evidence store per Burp project
 (`~/.bwrp/projects/<key>/evidence.db`), runs agent scripts in a sandbox, and logs every
@@ -21,7 +21,7 @@ and tests without Burp.
 
 | Path | What |
 | --- | --- |
-| `extension/` | Burp extension: localhost bridge API, traffic log, token file |
+| `extension/` | Bwrp MCP Burp extension: localhost bridge API, traffic log, token file |
 | `server/src/main.ts` | MCP server over stdio: `burp_api`, `execute`, `read_output` |
 | `server/src/sandbox.ts` | QuickJS/WASM sandbox; no fs, net or process |
 | `server/src/api.ts` | Host side of `burp.*`: query, get, grep, assertAbsent, timeline |
@@ -47,7 +47,7 @@ extension, JDK 21+ and Burp Suite 2026.7+.
 cd extension && ./gradlew build
 ```
 
-Load `extension/build/libs/bwrp-bridge.jar` in Burp: Extensions > Installed > Add >
+Load `extension/build/libs/bwrp-mcp.jar` in Burp: Extensions > Installed > Add >
 Java. The extension listens on a random loopback port and writes
 `~/.bwrp/bridge.json` (mode 0600) with the URL and a per-start token. Set
 `BWRP_BRIDGE_PORT` in Burp's environment for a fixed port.
@@ -55,17 +55,17 @@ Java. The extension listens on a random loopback port and writes
 #### Labelling the agent's traffic
 
 Requests the agent sends through Burp's proxy (its browser, curl) are labelled in Proxy
-history: the note `agent`, a highlight, and an **Agent (bwrp)** custom column. Burp
+history: the note `agent`, a highlight, and an **Agent (Bwrp MCP)** custom column. Burp
 recognises them by the proxy listener they arrive on, so nothing is added to the requests:
 
 1. In Burp, add a second proxy listener that only the agent uses (for example
    `127.0.0.1:8081`).
-2. List its port in Settings > Extensions > bwrp (saved with the project), then reload the
+2. List its port in Settings > Extensions > Bwrp MCP (saved with the project), then reload the
    extension so the column picks it up.
 3. Point the agent's browser or HTTP client at that listener.
 
 The extension puts the column's Bambda in Burp's Bambda library; to show it, open Table
-layout > Add custom column in HTTP history and load **Agent (bwrp)** from the library (or
+layout > Add custom column in HTTP history and load **Agent (Bwrp MCP)** from the library (or
 show the built-in Listener port column). History recorded on that port before the extension
 loaded is labelled too. In scripts,
 `{ agent: true }` or `{ agent: false }` in a filter selects the agent's traffic or everyone

@@ -2,7 +2,7 @@
 // bwrp-mcp MCP server (stdio). Three tools: burp_api, execute, read_output.
 //
 // Data source:
-//   default          the bwrp bridge extension in Burp, found through ~/.bwrp/bridge.json
+//   default          the Bwrp MCP extension in Burp, found through ~/.bwrp/bridge.json
 //   BWRP_BRIDGE_FILE another bridge.json path
 //   BWRP_BRIDGE_URL + BWRP_BRIDGE_TOKEN  an explicit bridge
 //   BWRP_FIXTURE     a recorded NDJSON fixture instead of Burp (demo, tests; in-memory store)

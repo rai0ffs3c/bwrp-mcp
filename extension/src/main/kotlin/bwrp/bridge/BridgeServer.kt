@@ -44,7 +44,7 @@ class BridgeServer(
     private val log: (String) -> Unit = {},
 ) {
     private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0)
-    private val executor: ExecutorService = Executors.newFixedThreadPool(4) { r -> Thread(r, "bwrp-bridge").apply { isDaemon = true } }
+    private val executor: ExecutorService = Executors.newFixedThreadPool(4) { r -> Thread(r, "bwrp-mcp-bridge").apply { isDaemon = true } }
 
     val port: Int get() = server.address.port
     val url: String get() = "http://127.0.0.1:$port"

@@ -530,7 +530,7 @@ export class HostApi {
 
   private requireBridge(): Bridge {
     const b = this.bridge();
-    if (!b) throw new ApiError('BRIDGE_DOWN', 'no bridge: is Burp running with the bwrp bridge extension loaded?');
+    if (!b) throw new ApiError('BRIDGE_DOWN', 'no bridge: is Burp running with the Bwrp MCP extension loaded?');
     return b;
   }
 

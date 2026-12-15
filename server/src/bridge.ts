@@ -296,7 +296,7 @@ interface Connection {
 }
 
 /**
- * Talks to the bwrp bridge extension. By default it reads ~/.bwrp/bridge.json, which the
+ * Talks to the Bwrp MCP extension. By default it reads ~/.bwrp/bridge.json, which the
  * extension rewrites on every Burp start (new port, new token); the file is re-read after
  * any connection failure, so a Burp restart needs no MCP restart.
  */
@@ -322,7 +322,7 @@ export class HttpBridge implements Bridge {
     try {
       raw = readFileSync(this.file, 'utf8');
     } catch {
-      throw new BridgeError('BRIDGE_DOWN', `no ${this.file}: is Burp running with the bwrp bridge extension loaded?`);
+      throw new BridgeError('BRIDGE_DOWN', `no ${this.file}: is Burp running with the Bwrp MCP extension loaded?`);
     }
     const j = JSON.parse(raw) as { url?: string; token?: string };
     if (!j.url || !j.token) throw new BridgeError('BRIDGE_DOWN', `${this.file} has no url/token`);

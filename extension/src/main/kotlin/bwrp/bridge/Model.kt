@@ -109,7 +109,7 @@ class BridgeMeta(
     val agentPorts: Set<Int> = emptySet(),
     /** Agent requests the proxy handler labelled since the extension loaded. */
     val agentMarked: Int = 0,
-    /** What happened when the "Agent (bwrp)" column Bambda was imported. */
+    /** What happened when the "Agent (Bwrp MCP)" column Bambda was imported. */
     val agentColumn: String = "",
 ) {
     fun toJson(): String = Json.obj {

@@ -5,13 +5,16 @@ import burp.api.montoya.MontoyaApi
 import java.security.SecureRandom
 import java.util.HexFormat
 
+/** The name Burp shows for the extension, in its output and in Settings. */
+const val EXTENSION_NAME = "Bwrp MCP"
+
 /**
  * Burp entry point. Starts the localhost bridge on a random free port (or BWRP_BRIDGE_PORT),
  * writes ~/.bwrp/bridge.json, and records non-proxy traffic. Unloading stops everything.
  */
 class BwrpBridgeExtension : BurpExtension {
     override fun initialize(api: MontoyaApi) {
-        api.extension().setName("bwrp bridge")
+        api.extension().setName(EXTENSION_NAME)
         val random = SecureRandom()
         val instanceId = HexFormat.of().formatHex(ByteArray(4).also(random::nextBytes))
         val token = HexFormat.of().formatHex(ByteArray(32).also(random::nextBytes))
@@ -33,7 +36,7 @@ class BwrpBridgeExtension : BurpExtension {
         val file = BridgeFile()
         val version = versionString(api)
         file.write(server.url, token, instanceId, version)
-        out("bwrp bridge $instanceId listening on ${server.url}; token in ${file.path}")
+        out("$EXTENSION_NAME $instanceId listening on ${server.url}; token in ${file.path}")
         source.agentColumn = importAgentColumn(api, settings.current().ports)
         out(source.agentColumn)
 
@@ -43,7 +46,7 @@ class BwrpBridgeExtension : BurpExtension {
             proxyRegistration.deregister()
             proxyResponseRegistration.deregister()
             file.remove(instanceId)
-            out("bwrp bridge $instanceId stopped")
+            out("$EXTENSION_NAME $instanceId stopped")
         }
     }
 }

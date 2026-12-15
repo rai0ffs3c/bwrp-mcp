@@ -4,7 +4,7 @@ MCP server for Burp Suite in Code Mode: the agent writes a short script that run
 the Burp history, and only what the script prints comes back into its context. History is
 never truncated at the source; absence claims come with coverage numbers.
 
-It needs the **bwrp bridge** Burp extension (`extension/` in the
+It needs the **Bwrp MCP** Burp extension (`extension/` in the
 [repository](https://github.com/rai0ffs3c/bwrp-mcp)), which writes `~/.bwrp/bridge.json`.
 
 ```bash
@@ -15,7 +15,7 @@ Tools: `burp_api` (the `burp.*` API as TypeScript declarations), `execute` (run 
 a QuickJS sandbox), `read_output` (read past the 12 KB reply ceiling).
 
 Route the agent's browser or HTTP client through a Burp proxy listener listed under
-Settings > Extensions > bwrp: Burp labels that traffic in Proxy history, nothing is added to
+Settings > Extensions > Bwrp MCP: Burp labels that traffic in Proxy history, nothing is added to
 the requests, and `{ agent: true | false }` filters by it.
 
 | Variable | Effect |

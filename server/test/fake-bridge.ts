@@ -1,4 +1,4 @@
-// A fake bwrp bridge speaking the extension's wire protocol
+// A fake Bwrp MCP extension speaking the extension's wire protocol
 // (extension/src/main/kotlin/bwrp/bridge/BridgeServer.kt), for HttpBridge and action tests.
 
 import { createServer } from 'node:http';

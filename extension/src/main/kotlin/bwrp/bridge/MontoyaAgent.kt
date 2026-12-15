@@ -21,10 +21,10 @@ import burp.api.montoya.ui.settings.SettingsPanelWithData
 class AgentSettings(api: MontoyaApi) {
     val panel: SettingsPanelWithData = SettingsPanelBuilder.settingsPanel()
         .withPersistence(SettingsPanelPersistence.PROJECT_SETTINGS)
-        .withTitle("bwrp")
+        .withTitle(EXTENSION_NAME)
         .withDescription(
             "Requests from the AI agent are labelled in Proxy history (Notes, highlight and the " +
-                "\"Agent (bwrp)\" column). A request is the agent's when it arrives on one of these " +
+                "\"Agent (Bwrp MCP)\" column). A request is the agent's when it arrives on one of these " +
                 "proxy listener ports: add a listener in Proxy settings that only the agent uses. " +
                 "Nothing is added to the agent's requests. Reload the extension after changing ports " +
                 "to refresh the column.",
@@ -33,7 +33,7 @@ class AgentSettings(api: MontoyaApi) {
             SettingsPanelSetting.stringSetting(PORTS, ""),
             SettingsPanelSetting.listSetting(HIGHLIGHT, COLOURS, "Cyan"),
         )
-        .withKeywords("bwrp", "agent", "mcp")
+        .withKeywords("bwrp", "Bwrp MCP", "agent", "mcp")
         .build()
 
     init {
@@ -105,7 +105,7 @@ class AgentProxyHandler(private val config: () -> AgentConfig) : ProxyRequestHan
     }
 }
 
-/** Adds the "Agent (bwrp)" custom column to Proxy history; returns a line for the extension output. */
+/** Adds the "Agent (Bwrp MCP)" custom column to Proxy history; returns a line for the extension output. */
 fun importAgentColumn(api: MontoyaApi, ports: Set<Int>): String {
     val result = runCatching { api.bambda().importBambda(Agent.columnBambda(ports)) }
     return result.fold(

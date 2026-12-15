@@ -12,7 +12,7 @@ class AgentConfig(
 
 /**
  * Recognises and labels the agent's proxy traffic. A marked request gets the note "agent",
- * which Burp shows in Proxy history's Notes column and the "Agent (bwrp)" custom column reads.
+ * which Burp shows in Proxy history's Notes column and the "Agent (Bwrp MCP)" custom column reads.
  */
 object Agent {
     const val NOTE = "agent"
@@ -55,12 +55,12 @@ object Agent {
         val portTest = if (ports.isEmpty()) "false" else ports.joinToString(" || ") { "p == $it" }
         return """
             |id: 5f04658d-7fbc-4620-8222-5d2256fcfdd3
-            |name: Agent (bwrp)
+            |name: Agent (Bwrp MCP)
             |function: CUSTOM_COLUMN
             |location: PROXY_HTTP_HISTORY
             |source: |+
             |  /**
-            |  * Marks requests the AI agent sent through Burp's proxy. Written by the bwrp extension.
+            |  * Marks requests the AI agent sent through Burp's proxy. Written by the Bwrp MCP extension.
             |  **/
             |  var n = requestResponse.annotations().notes();
             |  if (n != null) {

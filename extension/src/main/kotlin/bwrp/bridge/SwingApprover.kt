@@ -35,7 +35,7 @@ class SwingApprover(
                 val hostLabel = "Allow ${request.host}:${request.port} for this session"
                 val options = arrayOf("Allow once", hostLabel, "Deny")
                 val message = arrayOf<Any>(
-                    JLabel("<html>An MCP agent (bwrp) asks Burp to send this request to<br><b>${escape(request.url)}</b></html>"),
+                    JLabel("<html>An MCP agent (Bwrp MCP) asks Burp to send this request to<br><b>${escape(request.url)}</b></html>"),
                     JScrollPane(preview),
                 )
                 val pane = JOptionPane(message, JOptionPane.WARNING_MESSAGE, JOptionPane.DEFAULT_OPTION, null, options, "Deny")

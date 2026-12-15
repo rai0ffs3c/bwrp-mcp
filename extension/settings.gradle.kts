@@ -1,1 +1,1 @@
-rootProject.name = "bwrp-bridge"
+rootProject.name = "bwrp-mcp"
