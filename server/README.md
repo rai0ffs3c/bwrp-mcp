@@ -14,6 +14,10 @@ claude mcp add bwrp -- bwrp-mcp
 Tools: `burp_api` (the `burp.*` API as TypeScript declarations), `execute` (run a script in
 a QuickJS sandbox), `read_output` (read past the 12 KB reply ceiling).
 
+Route the agent's browser or HTTP client through a Burp proxy listener listed under
+Settings > Extensions > bwrp: Burp labels that traffic in Proxy history, nothing is added to
+the requests, and `{ agent: true | false }` filters by it.
+
 | Variable | Effect |
 | --- | --- |
 | `BWRP_BRIDGE_FILE` | Read the bridge URL and token from another file |

@@ -25,6 +25,10 @@
 // - `host` compares the parsed request host exactly; `hostSuffix: "example.com"`
 //   matches a.example.com but not example.com.evil.test. Never match hosts as URL
 //   substrings.
+// - Your own traffic: route your browser or HTTP client through an agent proxy listener
+//   (the ports in the second line of this header). Burp labels those requests in Proxy
+//   history, and `agent` in the filter selects them: `{ agent: true }` is yours,
+//   `{ agent: false }` only the human's. burp.send() traffic is always yours.
 
 type Where = 'url' | 'req.headers' | 'req.body' | 'resp.headers' | 'resp.body';
 /**
@@ -41,6 +45,8 @@ interface Filter {
   /** Regex on the path only (query string excluded). */
   path?: string;
   status?: number[];
+  /** true: only the agent's traffic; false: only everyone else's. */
+  agent?: boolean;
   /** ISO-8601, compared with Burp's own request time. */
   since?: string;
   until?: string;
@@ -81,6 +87,8 @@ interface ItemMeta {
   edited: boolean;
   /** false while Burp still waits for the response (resp is null until then). */
   complete: boolean;
+  /** true when you sent it: through an agent proxy listener, or with burp.send(). */
+  agent: boolean;
   /** true when a message is over 1 MiB and its body stays in Burp until read. */
   deferred: boolean;
   reqLen: number;

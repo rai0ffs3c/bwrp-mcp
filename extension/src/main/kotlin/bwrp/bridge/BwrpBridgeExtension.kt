@@ -20,7 +20,11 @@ class BwrpBridgeExtension : BurpExtension {
 
         val log = TrafficLog(instanceId)
         val httpRegistration = api.http().registerHttpHandler(log)
-        val source = MontoyaSource(api, log, instanceId)
+        val settings = AgentSettings(api)
+        val agentHandler = AgentProxyHandler(settings::current)
+        val proxyRegistration = api.proxy().registerRequestHandler(agentHandler)
+        val proxyResponseRegistration = api.proxy().registerResponseHandler(agentHandler)
+        val source = MontoyaSource(api, log, instanceId, settings::current, agentHandler)
         val actions = MontoyaActions(api, log)
         val gate = SendGate(actions, SwingApprover({ api.userInterface().swingUtils().suiteFrame() }))
         val server = BridgeServer(source, token, port, actions, gate) { api.logging().logToError(it) }
@@ -30,10 +34,14 @@ class BwrpBridgeExtension : BurpExtension {
         val version = versionString(api)
         file.write(server.url, token, instanceId, version)
         out("bwrp bridge $instanceId listening on ${server.url}; token in ${file.path}")
+        source.agentColumn = importAgentColumn(api, settings.current().ports)
+        out(source.agentColumn)
 
         api.extension().registerUnloadingHandler {
             server.stop()
             httpRegistration.deregister()
+            proxyRegistration.deregister()
+            proxyResponseRegistration.deregister()
             file.remove(instanceId)
             out("bwrp bridge $instanceId stopped")
         }

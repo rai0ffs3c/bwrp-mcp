@@ -38,6 +38,8 @@ export interface WireItem {
   resp_b64: string | null;
   resp_head_b64: string | null;
   notes: string | null;
+  /** "agent" when the AI agent sent it, else null (absent from older bridges). */
+  agent?: string | null;
 }
 
 /** End of the head: after the first CRLFCRLF or LFLF, or the whole message if none. */
@@ -59,6 +61,8 @@ export interface BridgeMeta {
   proxyMaxId: number;
   logMaxSeq: number;
   logDropped: number;
+  /** Proxy listener ports whose traffic Burp labels as the agent's. */
+  agentPorts: number[];
 }
 
 /** A request for Burp to send (or open in Repeater), byte-exact. */
@@ -221,7 +225,7 @@ export class FixtureBridge implements Bridge {
 
   async meta(): Promise<BridgeMeta> {
     const max = (s: Stream) => Math.max(0, ...this.lines.filter((i) => streamOf(i) === s).map((i) => i.cursor));
-    return { kind: 'fixture', instanceId: 'fixture', projectId: 'fixture', description: `fixture ${this.path}`, proxyMaxId: max('proxy'), logMaxSeq: max('log'), logDropped: 0 };
+    return { kind: 'fixture', instanceId: 'fixture', projectId: 'fixture', description: `fixture ${this.path}`, proxyMaxId: max('proxy'), logMaxSeq: max('log'), logDropped: 0, agentPorts: [] };
   }
 
   async history(stream: Stream, after: number, limit: number): Promise<WireItem[]> {
@@ -355,6 +359,7 @@ export class HttpBridge implements Bridge {
       proxyMaxId: m.proxy_max_id,
       logMaxSeq: m.log_max_seq,
       logDropped: m.log_dropped,
+      agentPorts: Array.isArray(m.agent_ports) ? m.agent_ports : [],
     };
   }
 

@@ -21,6 +21,8 @@ class MontoyaSource(
     private val api: MontoyaApi,
     private val log: TrafficLog,
     private val instanceId: String,
+    private val agent: () -> AgentConfig = { AgentConfig() },
+    private val marks: AgentProxyHandler? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : HistorySource {
 
@@ -69,6 +71,9 @@ class MontoyaSource(
             proxyMaxId = maxId,
             logMaxSeq = log.maxSeq,
             logDropped = log.droppedCount,
+            agentPorts = agent().ports,
+            agentMarked = marks?.marked ?: 0,
+            agentColumn = agentColumn,
         )
     }
 
@@ -97,12 +102,16 @@ class MontoyaSource(
         return null
     }
 
+    /** Set by the extension after it imports the column Bambda. */
+    @Volatile var agentColumn: String = ""
+
     companion object {
         const val HOT_TTL_MS = 60_000L
     }
 
     private fun wire(p: ProxyHttpRequestResponse): WireItem {
         val service = p.httpService()
+        val notes = p.annotations().notes()?.takeIf { it.isNotEmpty() }
         val request = p.finalRequest() ?: p.request()
         val response = if (p.hasResponse()) p.originalResponse() ?: p.response() else null
         return WireItem(
@@ -121,7 +130,8 @@ class MontoyaSource(
             complete = p.hasResponse(),
             request = MontoyaMessage(request.toByteArray(), request.bodyOffset()),
             response = response?.let { MontoyaMessage(it.toByteArray(), it.bodyOffset()) },
-            notes = p.annotations().notes()?.takeIf { it.isNotEmpty() },
+            notes = notes,
+            agent = if (Agent.ofHistory(agent(), notes, p.listenerPort()) || marks?.isMarked(p.id()) == true) Agent.LABEL else null,
         )
     }
 }

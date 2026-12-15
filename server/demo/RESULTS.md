@@ -43,7 +43,7 @@ Reply, 341 bytes:
   }
 }
 
-{"ok":true,"run_id":1,"result":null,"stats":{"items_scanned":14,"bytes_scanned":31662,"host_calls":2,"ms":9},"overflow":null}
+{"ok":true,"run_id":1,"result":null,"stats":{"items_scanned":14,"bytes_scanned":31662,"host_calls":2,"ms":8},"overflow":null}
 ```
 
 ## 2. Which requests call GetCredentialType?
@@ -72,7 +72,7 @@ Reply, 341 bytes:
 
 **bwrp-mcp**: a typo in a filter key throws; the tool result has `isError: true`:
 ```
-{"ok":false,"run_id":4,"error":{"code":"BAD_FILTER","message":"unknown filter key \"hostname\"; allowed: source, host, hostSuffix, method, path, status, since, until, afterId, match","line":1},"result":null,"stats":{"items_scanned":0,"bytes_scanned":0,"host_calls":1,"ms":1},"overflow":null}
+{"ok":false,"run_id":4,"error":{"code":"BAD_FILTER","message":"unknown filter key \"hostname\"; allowed: source, host, hostSuffix, method, path, status, agent, since, until, afterId, match","line":1},"result":null,"stats":{"items_scanned":0,"bytes_scanned":0,"host_calls":1,"ms":2},"overflow":null}
 ```
 
 ## 5. Printing too much
@@ -90,11 +90,11 @@ Printing a 28.4 KB JS bundle returns the first 12.0 KB and an overflow handle in
     "ms": 1
   },
   "overflow": {
-    "handle": "out_a5c9502c9714",
+    "handle": "out_a1eb8509cb8a",
     "totalBytes": 29125,
     "returnedBytes": 12288,
     "sha256": "bef6bd8d3d30a45c9596463109be8404951beb6f4fe3ca9264a3d75e81dd9c50",
-    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_a5c9502c9714\", offset: 12288}) for the rest, or print less."
+    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_a1eb8509cb8a\", offset: 12288}) for the rest, or print less."
   }
 }
 ```

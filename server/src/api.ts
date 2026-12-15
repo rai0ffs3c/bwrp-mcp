@@ -74,7 +74,7 @@ export interface RunStats {
   hostCalls: number;
 }
 
-const FILTER_KEYS = new Set(['source', 'host', 'hostSuffix', 'method', 'path', 'status', 'since', 'until', 'afterId', 'match']);
+const FILTER_KEYS = new Set(['source', 'host', 'hostSuffix', 'method', 'path', 'status', 'agent', 'since', 'until', 'afterId', 'match']);
 const FLAGS_OK = /^[imsu]*$/;
 
 /** Optional typed filter fields: undefined/null means "not set"; a wrong type is BAD_FILTER. */
@@ -145,6 +145,8 @@ function compileFilter(f: unknown): CompiledFilter {
   const suffix = optStr(flt.hostSuffix, 'hostSuffix')?.toLowerCase().replace(/^\./, '');
   const pathSrc = optStr(flt.path, 'path');
   const path = pathSrc === undefined ? undefined : compile(pathSrc, undefined);
+  const agent = flt.agent;
+  if (agent !== undefined && agent !== null && typeof agent !== 'boolean') throw new ApiError('BAD_FILTER', 'agent must be true or false');
   const since = optTime(flt.since, 'since');
   const until = optTime(flt.until, 'until');
   optStr(flt.afterId, 'afterId');
@@ -162,6 +164,8 @@ function compileFilter(f: unknown): CompiledFilter {
       if (methods && !methods.includes(item.method)) return false;
       if (statuses && !statuses.includes(item.status as number)) return false;
       if (path && !path.test(item.path.split('?')[0])) return false;
+      if (agent === true && item.agent === null) return false;
+      if (agent === false && item.agent !== null) return false;
       if (since !== undefined && item.timeMs < since) return false;
       if (until !== undefined && item.timeMs > until) return false;
       return true;
@@ -206,6 +210,7 @@ function meta(item: StoredItem) {
     mime: item.mime,
     edited: item.edited,
     complete: item.complete,
+    agent: item.agent !== null,
     deferred: item.req.deferred || (item.resp?.deferred ?? false),
     reqLen: item.req.len,
     respLen: item.resp?.len ?? 0,

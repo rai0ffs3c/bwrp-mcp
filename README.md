@@ -52,6 +52,25 @@ Java. The extension listens on a random loopback port and writes
 `~/.bwrp/bridge.json` (mode 0600) with the URL and a per-start token. Set
 `BWRP_BRIDGE_PORT` in Burp's environment for a fixed port.
 
+#### Labelling the agent's traffic
+
+Requests the agent sends through Burp's proxy (its browser, curl) are labelled in Proxy
+history: the note `agent`, a highlight, and an **Agent (bwrp)** custom column. Burp
+recognises them by the proxy listener they arrive on, so nothing is added to the requests:
+
+1. In Burp, add a second proxy listener that only the agent uses (for example
+   `127.0.0.1:8081`).
+2. List its port in Settings > Extensions > bwrp (saved with the project), then reload the
+   extension so the column picks it up.
+3. Point the agent's browser or HTTP client at that listener.
+
+The extension puts the column's Bambda in Burp's Bambda library; to show it, open Table
+layout > Add custom column in HTTP history and load **Agent (bwrp)** from the library (or
+show the built-in Listener port column). History recorded on that port before the extension
+loaded is labelled too. In scripts,
+`{ agent: true }` or `{ agent: false }` in a filter selects the agent's traffic or everyone
+else's; `burp.send` traffic is always the agent's.
+
 ### MCP server
 
 ```bash

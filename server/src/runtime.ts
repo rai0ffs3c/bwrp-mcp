@@ -84,7 +84,11 @@ export class Runtime implements RuntimeLike {
       try {
         await this.sync();
         const dropped = this.store.logDropped ? `; WARNING: Burp dropped ${this.store.logDropped} traffic-log entries before sync` : '';
-        return `// bridge: ${(await this.bridge!.meta()).description}; ${this.store.size} items in ${this.store.dbPath}${dropped}`;
+        const meta = await this.bridge!.meta();
+        const agent = meta.agentPorts.length
+          ? `agent proxy listener ports: ${meta.agentPorts.join(', ')} (send your browser/HTTP traffic through one of them)`
+          : 'agent proxy listener ports: none set in Burp (your proxy traffic is not labelled)';
+        return `// bridge: ${meta.description}; ${this.store.size} items in ${this.store.dbPath}${dropped}\n// ${agent}`;
       } catch (e) {
         return `// bridge: ${(e as BridgeError).code ?? 'BRIDGE_DOWN'} - ${(e as Error).message}`;
       }

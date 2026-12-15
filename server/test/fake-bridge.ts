@@ -34,6 +34,7 @@ export function wire(id: string, cursor: number, source: string, complete = true
     resp_b64: complete ? resp.toString('base64') : null,
     resp_head_b64: null,
     notes: null,
+    agent: null,
   };
 }
 

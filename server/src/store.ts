@@ -44,6 +44,8 @@ export interface StoredItem {
   mime: string | null;
   edited: boolean;
   notes: string | null;
+  /** "agent" when the AI agent sent it (Burp's agent listener port, or burp.send), else null. */
+  agent: string | null;
   /** False while Burp still waits for the response; sync re-fetches it. */
   complete: boolean;
   req: Message;
@@ -98,7 +100,7 @@ export function deferredMessage(head: Buffer, len: number, off: number): Message
 /** How long sync keeps re-fetching an item that has no response yet. */
 const PENDING_GIVE_UP_MS = 5 * 60_000;
 const PENDING_REFETCH_PER_SYNC = 50;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -118,6 +120,7 @@ CREATE TABLE IF NOT EXISTS items (
   edited INTEGER NOT NULL,
   complete INTEGER NOT NULL,
   notes TEXT,
+  agent TEXT,
   req_len INTEGER NOT NULL,
   req_body_offset INTEGER NOT NULL,
   req_deferred INTEGER NOT NULL,
@@ -188,6 +191,14 @@ function migrateToV3(db: DatabaseSync): void {
     throw e;
   }
   db.exec('VACUUM');
+}
+
+/** v4 adds the agent label. Rows synced before it carry none, except the agent's own sends. */
+function migrateToV4(db: DatabaseSync): void {
+  const cols = db.prepare('PRAGMA table_info(items)').all() as Row[];
+  if (cols.some((c) => c.name === 'agent')) return;
+  db.exec('ALTER TABLE items ADD COLUMN agent TEXT');
+  db.exec("UPDATE items SET agent = 'agent' WHERE source = 'bwrp'");
 }
 
 export interface RunRecord {
@@ -300,18 +311,19 @@ export class Store {
       }
       migrateToV3(db);
     }
+    if (version !== undefined && Number(version) < 4) migrateToV4(db);
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
     if (fresh) db.prepare("INSERT OR REPLACE INTO meta VALUES ('project_id', ?)").run(projectId);
     this.db = db;
     this.dbPath = path;
     this.projectId = projectId;
     this.stmts = {
-      upsertItem: db.prepare(`INSERT INTO items (id, source, time, time_ms, host, port, secure, method, path, status, mime, edited, complete, notes,
+      upsertItem: db.prepare(`INSERT INTO items (id, source, time, time_ms, host, port, secure, method, path, status, mime, edited, complete, notes, agent,
           req_len, req_body_offset, req_deferred, resp_len, resp_body_offset, resp_deferred)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET source = excluded.source, time = excluded.time, time_ms = excluded.time_ms, host = excluded.host,
           port = excluded.port, secure = excluded.secure, method = excluded.method, path = excluded.path, status = excluded.status,
-          mime = excluded.mime, edited = excluded.edited, complete = excluded.complete, notes = excluded.notes,
+          mime = excluded.mime, edited = excluded.edited, complete = excluded.complete, notes = excluded.notes, agent = excluded.agent,
           req_len = excluded.req_len, req_body_offset = excluded.req_body_offset, req_deferred = excluded.req_deferred,
           resp_len = excluded.resp_len, resp_body_offset = excluded.resp_body_offset, resp_deferred = excluded.resp_deferred
         RETURNING seq`),
@@ -363,6 +375,7 @@ export class Store {
         mime: r.mime === null ? null : String(r.mime),
         edited: r.edited === 1,
         notes: r.notes === null ? null : String(r.notes),
+        agent: r.agent === null || r.agent === undefined ? null : String(r.agent),
         complete: r.complete === 1,
         req: msg('req')!,
         resp: msg('resp'),
@@ -407,7 +420,7 @@ export class Store {
     const resp = split(w, 'resp');
     const row = this.stmts.upsertItem.get(
       w.id, w.source, w.time, Date.parse(w.time), w.host.toLowerCase(), w.port, w.secure ? 1 : 0, w.method.toUpperCase(), w.path,
-      w.status, w.mime, w.edited ? 1 : 0, w.complete ? 1 : 0, w.notes,
+      w.status, w.mime, w.edited ? 1 : 0, w.complete ? 1 : 0, w.notes, w.agent ?? null,
       req.len, req.off, req.deferred ? 1 : 0, resp?.len ?? null, resp?.off ?? null, resp?.deferred ? 1 : 0,
     ) as Row;
     const seq = Number(row.seq);
@@ -429,6 +442,7 @@ export class Store {
       mime: w.mime,
       edited: w.edited,
       notes: w.notes,
+      agent: w.agent ?? null,
       complete: w.complete,
       req: this.message(seq, 'req', req.len, req.off, req.deferred),
       resp: resp ? this.message(seq, 'resp', resp.len, resp.off, resp.deferred) : null,

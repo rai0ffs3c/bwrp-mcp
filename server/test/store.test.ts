@@ -121,7 +121,7 @@ test('a schema v2 database (WITHOUT ROWID blobs) migrates to v3 with every byte'
   assert.equal(backup.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value, '2');
   backup.close();
   const check = new DatabaseSync(path);
-  assert.equal(check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value, '3');
+  assert.equal(check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value, '4');
   assert.equal(check.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'blobs'").get()!.n, 0);
   check.close();
 });

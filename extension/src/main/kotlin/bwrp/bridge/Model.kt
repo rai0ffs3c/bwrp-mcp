@@ -54,6 +54,8 @@ class WireItem(
     val request: MessageBytes,
     val response: MessageBytes?,
     val notes: String?,
+    /** "agent" when the AI agent sent it (agent listener port, or burp.send), else null. */
+    val agent: String? = null,
 ) {
     fun message(part: String): MessageBytes? = when (part) {
         "req" -> request
@@ -78,6 +80,7 @@ class WireItem(
         message("req", request, inlineMax)
         message("resp", response, inlineMax)
         field("notes", notes)
+        field("agent", agent)
     }
 
     private fun Json.Obj.message(prefix: String, m: MessageBytes?, inlineMax: Int) {
@@ -103,6 +106,11 @@ class BridgeMeta(
     val proxyMaxId: Long,
     val logMaxSeq: Long,
     val logDropped: Long,
+    val agentPorts: Set<Int> = emptySet(),
+    /** Agent requests the proxy handler labelled since the extension loaded. */
+    val agentMarked: Int = 0,
+    /** What happened when the "Agent (bwrp)" column Bambda was imported. */
+    val agentColumn: String = "",
 ) {
     fun toJson(): String = Json.obj {
         field("kind", "burp")
@@ -114,6 +122,9 @@ class BridgeMeta(
         field("proxy_max_id", proxyMaxId)
         field("log_max_seq", logMaxSeq)
         field("log_dropped", logDropped)
+        raw("agent_ports", agentPorts.joinToString(",", "[", "]"))
+        field("agent_marked", agentMarked)
+        field("agent_column", agentColumn)
     }
 }
 

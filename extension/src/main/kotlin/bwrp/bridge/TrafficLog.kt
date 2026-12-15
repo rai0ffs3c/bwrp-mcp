@@ -184,6 +184,7 @@ class TrafficLog(
         request = ArrayMessage(e.request),
         response = e.response?.let(::ArrayMessage),
         notes = null,
+        agent = if (e.source == OWN_SOURCE) Agent.LABEL else null,
     )
 
     companion object {

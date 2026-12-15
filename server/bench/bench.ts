@@ -92,7 +92,7 @@ class BenchBridge implements Bridge {
   private readonly big = new Map<string, Buffer>();
   bytes = 0;
   async meta(): Promise<BridgeMeta> {
-    return { kind: 'fixture', instanceId: 'bench', projectId: `bench-${N}`, description: 'bench', proxyMaxId: N, logMaxSeq: 0, logDropped: 0 };
+    return { kind: 'fixture', instanceId: 'bench', projectId: `bench-${N}`, description: 'bench', proxyMaxId: N, logMaxSeq: 0, logDropped: 0, agentPorts: [] };
   }
   async history(stream: Stream, after: number, limit: number): Promise<WireItem[]> {
     if (stream !== 'proxy') return [];
