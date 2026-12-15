@@ -225,6 +225,11 @@ export class HostApi {
         return decodeURIComponent(String(args[0]).replace(/\+/g, ' '));
       case 'jwtDecode':
         return this.jwt(String(args[0]));
+      case 'run': {
+        const r = this.store.run(Number(args[0]));
+        if (!r) throw new ApiError('NOT_FOUND', `no run ${String(args[0])} in this project's store`);
+        return r;
+      }
       default:
         throw new ApiError('UNKNOWN_FUNCTION', `burp.${name} does not exist; call burp_api for the list`);
     }

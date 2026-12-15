@@ -3,6 +3,8 @@
 // Rules for using it:
 // - Print only what answers the question. Everything you print or return comes back
 //   to you; the full data stays in the store.
+// - Every execute() reply carries a run_id; the run (code, full output) is kept in the
+//   project's evidence store. Cite run_id in findings; burp.run(id) reads one back.
 // - Errors throw a BurpError with a `code` (BAD_FILTER, BAD_REGEX, NOT_FOUND,
 //   BAD_ARGUMENT, NOT_IMPLEMENTED). Do not catch them to carry on with empty data.
 // - State that something is ABSENT only from assertAbsent() with absent === true
@@ -123,6 +125,8 @@ declare const burp: {
   ): { absent: boolean | null; hitCount: number; firstHits: { id: string; in: Where; offset: number }[] } & Coverage;
   /** Compact rows in history order. */
   timeline(f?: Filter): { rows: { id: string; time: string; source: Source; method: string; host: string; path: string; status: number | null }[] } & Coverage;
+  /** A previous execute() run of this project (code, full stdout, result, stats), by the run_id its reply carried. */
+  run(runId: number): { run_id: number; time: string; ok: boolean; code: string; stdout: string; result: unknown; error: unknown; stats: object };
   /** M3: send a request through Burp (scope check + approval). Throws NOT_IMPLEMENTED in M0. */
   send(req: { raw: string; host: string; port: number; secure: boolean; http2?: boolean }): Item;
   /** M3: open a Repeater tab. Throws NOT_IMPLEMENTED in M0. */

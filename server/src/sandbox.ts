@@ -44,6 +44,7 @@ const PRELUDE = String.raw`
     grep: (f, re, o) => call('grep', [f, re, o]),
     assertAbsent: (needle, f, o) => call('assertAbsent', [needle, f, o]),
     timeline: (f) => call('timeline', [f]),
+    run: (id) => call('run', [id]),
     header: (item, part, name) => {
       const m = item && item[part];
       if (!m) return [];

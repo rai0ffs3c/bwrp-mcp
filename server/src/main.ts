@@ -5,9 +5,11 @@
 //   default          the bwrp bridge extension in Burp, found through ~/.bwrp/bridge.json
 //   BWRP_BRIDGE_FILE another bridge.json path
 //   BWRP_BRIDGE_URL + BWRP_BRIDGE_TOKEN  an explicit bridge
-//   BWRP_FIXTURE     a recorded NDJSON fixture instead of Burp (demo, tests)
+//   BWRP_FIXTURE     a recorded NDJSON fixture instead of Burp (demo, tests; in-memory store)
+//   BWRP_HOME        where evidence databases live (default ~/.bwrp)
 
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -27,8 +29,8 @@ const MEMORY_BYTES = 64 * 1024 * 1024;
 
 type Content = { type: 'text'; text: string }[];
 
-export function createServer(bridgeFactory: () => Bridge) {
-  const store = new Store();
+export function createServer(bridgeFactory: () => Bridge, opts: { root?: string | null } = {}) {
+  const store = new Store({ root: opts.root ?? null });
   let bridge: Bridge | null = null;
   const host = new HostApi(store, () => bridge);
   const outputs = new OutputStore();
@@ -63,7 +65,7 @@ export function createServer(bridgeFactory: () => Bridge) {
       try {
         await sync();
         const dropped = store.logDropped ? `; WARNING: Burp dropped ${store.logDropped} traffic-log entries before sync` : '';
-        status = `// bridge: ${(await bridge!.meta()).description}; ${store.size} items in the store${dropped}\n\n`;
+        status = `// bridge: ${(await bridge!.meta()).description}; ${store.size} items in ${store.dbPath}${dropped}\n\n`;
       } catch (e) {
         status = `// bridge: ${(e as BridgeError).code ?? 'BRIDGE_DOWN'} - ${(e as Error).message}\n\n`;
       }
@@ -91,11 +93,15 @@ export function createServer(bridgeFactory: () => Bridge) {
       }
       const run = await runScript(code, host, { timeoutMs: timeout_ms ?? DEFAULT_TIMEOUT_MS, memoryBytes: MEMORY_BYTES });
       const fitted = outputs.fit(run.stdout, run.result);
+      const stats = { items_scanned: host.stats.itemsScanned, bytes_scanned: host.stats.bytesScanned, host_calls: host.stats.hostCalls, ms: run.ms };
+      // Every run is kept (full output, not the fitted reply) so a finding can cite it by run_id.
+      const runId = store.recordRun({ code, ok: run.ok, stdout: run.stdout, result: run.result, error: run.error, stats });
       const meta = {
         ok: run.ok,
+        run_id: runId,
         ...(run.error ? { error: run.error } : {}),
         result: fitted.result,
-        stats: { items_scanned: host.stats.itemsScanned, bytes_scanned: host.stats.bytesScanned, host_calls: host.stats.hostCalls, ms: run.ms },
+        stats,
         overflow: fitted.overflow,
       };
       const content: Content = [];
@@ -130,10 +136,12 @@ export function createServer(bridgeFactory: () => Bridge) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const env = process.env;
-  const server = createServer(() =>
-    env.BWRP_FIXTURE
-      ? new FixtureBridge(env.BWRP_FIXTURE)
-      : new HttpBridge({ file: env.BWRP_BRIDGE_FILE, url: env.BWRP_BRIDGE_URL, token: env.BWRP_BRIDGE_TOKEN }),
+  const server = createServer(
+    () =>
+      env.BWRP_FIXTURE
+        ? new FixtureBridge(env.BWRP_FIXTURE)
+        : new HttpBridge({ file: env.BWRP_BRIDGE_FILE, url: env.BWRP_BRIDGE_URL, token: env.BWRP_BRIDGE_TOKEN }),
+    { root: env.BWRP_FIXTURE ? null : (env.BWRP_HOME ?? join(homedir(), '.bwrp')) },
   );
   await server.connect(new StdioServerTransport());
 }
