@@ -13,8 +13,18 @@ traffic; messages over 1 MiB are deferred (head + true length; body read by rang
 MCP server mirrors it into a SQLite evidence store per Burp project
 (`~/.bwrp/projects/<key>/evidence.db`), runs agent scripts in a sandbox, and logs every
 run so findings can cite a `run_id`. Agent requests leave Burp only through `burp.send`:
-the target must be in Burp's target scope, and a human approves each request (or a host
-for the session) in a Burp dialog. A synthetic fixture (`fixtures/history.ndjson`) still drives the demo
+the target must be in Burp's target scope, and a human approves each request in a Burp
+dialog (once, for a host, or for all requests this session). Agents read the target scope
+(`burp.scope`, the `inScope` filter) and Burp's settings (`burp.config`, secrets redacted).
+Changing either needs "Enable tools that can edit your config" in the **Bwrp MCP** tab and is
+approved the same way; settings that load extensions or Bambdas are always refused.
+
+The **Bwrp MCP** suite tab, laid out like Burp's own MCP tab, holds everything: an Enabled
+switch (off: the agent gets `BRIDGE_DOWN`), whether requests and config changes need approval,
+auto-approved targets (`example.com`, `localhost:8080`, `*.api.com`; still scope-checked),
+this session's approvals with a Revoke button, the agent listener ports, the bridge status, and
+a log of the agent's requests and changes. Settings are saved with the Burp project; every
+request or change let through without a dialog is also logged in the extension's output. A synthetic fixture (`fixtures/history.ndjson`) still drives the demo
 and tests without Burp.
 
 ## Layout
@@ -61,8 +71,8 @@ recognises them by the proxy listener they arrive on, so nothing is added to the
 
 1. In Burp, add a second proxy listener that only the agent uses (for example
    `127.0.0.1:8081`).
-2. List its port in Settings > Extensions > Bwrp MCP (saved with the project), then reload the
-   extension so the column picks it up.
+2. List its port under Agent Traffic in the **Bwrp MCP** tab and click Apply (saved with the
+   project; the column is refreshed at once).
 3. Point the agent's browser or HTTP client at that listener.
 
 The extension puts the column's Bambda in Burp's Bambda library; to show it, open Table
@@ -112,7 +122,7 @@ cd server && npm pack
 ```
 
 ```bash
-npm install -g ./bwrp-mcp-0.4.0.tgz && claude mcp add bwrp -- bwrp-mcp
+npm install -g ./bwrp-mcp-0.5.0.tgz && claude mcp add bwrp -- bwrp-mcp
 ```
 
 The extension's `BappManifest.bmf` and `BappDescription.html` are ready for a BApp Store

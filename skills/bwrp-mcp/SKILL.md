@@ -103,6 +103,9 @@ const r = burp.send({ raw, from: 'p:42' });
 return { id: r.id, status: r.status, len: r.resp && r.resp.body.len };
 ```
 
+- The approval dialog offers once, the host for the session, or all requests for the session;
+  the human may also have turned approval off or auto-approved some targets in Burp's Bwrp MCP
+  tab. Scope is checked either way.
 - `OUT_OF_SCOPE`, `DENIED`, `APPROVAL_TIMEOUT` and `NO_UI` are the human's or Burp's answer.
   Report them; do not retry, split the request, or route around them.
 - Use `burp.repeater({ from: 'p:42', name: '...' })` to hand a request to the human without
@@ -110,6 +113,30 @@ return { id: r.id, status: r.status, len: r.resp && r.resp.body.len };
 - For out-of-band tests use `burp.collaborator.payload()`, then poll `interactions(id)` more
   than once: they can take a minute. `COLLABORATOR_UNREACHABLE` means Burp cannot poll, so an
   empty result would prove nothing; say so.
+
+## Scope and Burp settings
+
+The `burp_api` header names the target scope. It is the engagement's scope: work inside it.
+
+```js
+// needs live Burp
+const rules = burp.scope.rules();
+const inScope = burp.query({ inScope: true }, { limit: 1 }).total;
+const hosts = {};
+for (const i of burp.query({ inScope: true }, { limit: 1000 }).items) hosts[i.host] = (hosts[i.host] || 0) + 1;
+return { advanced: rules.advanced, include: rules.include.length, exclude: rules.exclude.length, inScope, hosts };
+```
+
+- `burp.scope.check(url)` is the same check `burp.send()` makes. `inScope` works in every
+  filter (`query`, `grep`, `assertAbsent`, `timeline`).
+- `burp.config.get('proxy.request_listeners')` reads settings (`{ user: true }` for user
+  settings). Secrets come back as `"<redacted>"`.
+- Change the scope (`burp.scope.include/exclude`) or settings (`burp.config.set`) only when
+  the human asked. The human must have enabled config tools in Burp's Bwrp MCP tab (else
+  `NOT_AVAILABLE`), and each change waits for approval unless they turned it off; refusals
+  (`NOT_AVAILABLE`, `DENIED`, `APPROVAL_TIMEOUT`, `NO_UI`, `FORBIDDEN_SETTING`) are final.
+  `config.set` takes only the keys you change, never a `config.get()` result with
+  `"<redacted>"` in it.
 
 ## Rules for findings
 

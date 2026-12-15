@@ -8,6 +8,9 @@ import java.util.HexFormat
 /** The name Burp shows for the extension, in its output and in Settings. */
 const val EXTENSION_NAME = "Bwrp MCP"
 
+/** Shown in the Bwrp MCP tab; keep in step with build.gradle.kts and BappManifest.bmf. */
+const val EXTENSION_VERSION = "0.5.0"
+
 /**
  * Burp entry point. Starts the localhost bridge on a random free port (or BWRP_BRIDGE_PORT),
  * writes ~/.bwrp/bridge.json, and records non-proxy traffic. Unloading stops everything.
@@ -23,14 +26,18 @@ class BwrpBridgeExtension : BurpExtension {
 
         val log = TrafficLog(instanceId)
         val httpRegistration = api.http().registerHttpHandler(log)
-        val settings = AgentSettings(api)
+        val settings = BwrpSettings(ProjectKeyValue(api.persistence().extensionData()))
+        migrateSettingsPage(api, settings)
         val agentHandler = AgentProxyHandler(settings::current)
         val proxyRegistration = api.proxy().registerRequestHandler(agentHandler)
         val proxyResponseRegistration = api.proxy().registerResponseHandler(agentHandler)
         val source = MontoyaSource(api, log, instanceId, settings::current, agentHandler)
         val actions = MontoyaActions(api, log)
-        val gate = SendGate(actions, SwingApprover({ api.userInterface().swingUtils().suiteFrame() }))
-        val server = BridgeServer(source, token, port, actions, gate) { api.logging().logToError(it) }
+        val activity = ActivityLog()
+        val approver = SwingApprover({ api.userInterface().swingUtils().suiteFrame() })
+        val gate = SendGate(actions, approver, settings::current, activity, out)
+        val settingsGate = SettingsGate(actions, approver, settings::current, activity, out)
+        val server = BridgeServer(source, token, port, actions, gate, settingsGate, { api.logging().logToError(it) }, { settings.current().enabled })
         server.start()
 
         val file = BridgeFile()
@@ -40,7 +47,21 @@ class BwrpBridgeExtension : BurpExtension {
         source.agentColumn = importAgentColumn(api, settings.current().ports)
         out(source.agentColumn)
 
+        val tab = BwrpTab(
+            settings, gate, settingsGate, activity,
+            BridgeInfo(server.url, instanceId, file.path.toString(), EXTENSION_VERSION, server::lastCall),
+        ) { ports ->
+            importAgentColumn(api, ports).also {
+                source.agentColumn = it
+                out(it)
+            }
+        }
+        api.userInterface().applyThemeToComponent(tab.component)
+        val tabRegistration = api.userInterface().registerSuiteTab(EXTENSION_NAME, tab.component)
+
         api.extension().registerUnloadingHandler {
+            tab.stop()
+            tabRegistration.deregister()
             server.stop()
             httpRegistration.deregister()
             proxyRegistration.deregister()

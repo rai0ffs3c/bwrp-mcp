@@ -5,7 +5,7 @@
 //   - every scan reports coverage, and absence is only claimed with skipped === 0;
 //   - bad input throws an ApiError with a code, never an empty result.
 
-import type { Bridge, InteractionWire, Part, SendInput } from './bridge.ts';
+import type { Bridge, InteractionWire, Part, SendInput, SettingsKind } from './bridge.ts';
 import type { Message, StoredItem, Store, WsItem } from './store.ts';
 import { headInfo, sha256 } from './store.ts';
 
@@ -14,6 +14,29 @@ export const DEEP_MAX_BYTES = 256 << 20;
 const RAW_CHUNK = 32 << 20;
 /** Longest a send may block: Burp's approval dialog times out at 120 s; the bridge call at 180 s. */
 const SEND_MAX_WAIT_MS = 190_000;
+/** URLs per isInScope() batch sent to the bridge (it accepts up to 5000). */
+const SCOPE_BATCH = 2000;
+const HTTP_URL = /^https?:\/\/[^\s/?#]+\S*$/i;
+const SETTINGS_PATH = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/;
+export const REDACTED = '<redacted>';
+/** Setting names whose string values are secrets (passwords, tokens, keys). */
+const SECRET_KEY = /pass(word|phrase)|secret|(^|_)(token|api_?key|private_?key|credentials?)$/i;
+
+/** Copies settings with secret values replaced by REDACTED, so they never reach a script. */
+export function redactSecrets(v: unknown, key = ''): unknown {
+  if (Array.isArray(v)) return v.map((x) => redactSecrets(x, key));
+  if (v !== null && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactSecrets(x, k)]));
+  }
+  return typeof v === 'string' && v !== '' && SECRET_KEY.test(key) ? REDACTED : v;
+}
+
+/** Paths to read back after a change: each top-level key, one level down where it is an object. */
+function settingsPaths(v: Record<string, unknown>): string[] {
+  return Object.entries(v).flatMap(([k, x]) =>
+    x !== null && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).length ? Object.keys(x).map((c) => `${k}.${c}`) : [k],
+  );
+}
 /** Default and maximum bytes get() returns for a deferred body. */
 const DEFERRED_SLICE_DEFAULT = 64 << 10;
 const DEFERRED_SLICE_MAX = 8 << 20;
@@ -40,6 +63,7 @@ export interface Filter {
   until?: string;
   afterId?: string;
   match?: { in: Where[]; re: string; flags?: string }[];
+  inScope?: boolean;
 }
 
 export interface Coverage {
@@ -74,7 +98,7 @@ export interface RunStats {
   hostCalls: number;
 }
 
-const FILTER_KEYS = new Set(['source', 'host', 'hostSuffix', 'method', 'path', 'status', 'agent', 'since', 'until', 'afterId', 'match']);
+const FILTER_KEYS = new Set(['source', 'host', 'hostSuffix', 'method', 'path', 'status', 'agent', 'since', 'until', 'afterId', 'match', 'inScope']);
 const FLAGS_OK = /^[imsu]*$/;
 
 /** Optional typed filter fields: undefined/null means "not set"; a wrong type is BAD_FILTER. */
@@ -133,6 +157,8 @@ function checkWhere(xs: unknown, ctx: string): Where[] {
 interface CompiledFilter {
   test(item: StoredItem): boolean;
   match: { in: Where[]; re: RegExp }[];
+  /** Burp's own target-scope check, applied after the cheap filters (needs the bridge). */
+  inScope?: boolean;
 }
 
 function compileFilter(f: unknown): CompiledFilter {
@@ -147,6 +173,8 @@ function compileFilter(f: unknown): CompiledFilter {
   const path = pathSrc === undefined ? undefined : compile(pathSrc, undefined);
   const agent = flt.agent;
   if (agent !== undefined && agent !== null && typeof agent !== 'boolean') throw new ApiError('BAD_FILTER', 'agent must be true or false');
+  const inScope = flt.inScope;
+  if (inScope !== undefined && inScope !== null && typeof inScope !== 'boolean') throw new ApiError('BAD_FILTER', 'inScope must be true or false');
   const since = optTime(flt.since, 'since');
   const until = optTime(flt.until, 'until');
   optStr(flt.afterId, 'afterId');
@@ -157,6 +185,7 @@ function compileFilter(f: unknown): CompiledFilter {
   });
   return {
     match,
+    inScope: typeof inScope === 'boolean' ? inScope : undefined,
     test(item) {
       if (sources ? !sources.includes(item.source) : item.source === 'issue') return false; // Scanner evidence only on request
       if (host !== undefined && item.host !== host) return false;
@@ -229,6 +258,8 @@ export class HostApi {
   /** Small cache of deferred bodies pulled for deep scans, so grep after query does not refetch. */
   private readonly bodyCache = new Map<string, Buffer>();
   private bodyCacheBytes = 0;
+  /** Burp's isInScope() answers for this run; the scope can change between runs. */
+  private scopeCache = new Map<string, boolean>();
   stats: RunStats = { itemsScanned: 0, bytesScanned: 0, hostCalls: 0 };
   /** Wall-clock deadline for scans; items past it are reported as skipped. */
   deadline = Number.POSITIVE_INFINITY;
@@ -242,6 +273,7 @@ export class HostApi {
 
   resetRun(deadline: number) {
     this.stats = { itemsScanned: 0, bytesScanned: 0, hostCalls: 0 };
+    this.scopeCache.clear();
     this.deadline = deadline;
   }
 
@@ -289,6 +321,18 @@ export class HostApi {
         return this.interactions(args[0]);
       case 'collabHealth':
         return this.bridged((b) => b.collaboratorHealth());
+      case 'scopeRules':
+        return this.scopeRules();
+      case 'scopeCheck':
+        return this.scopeCheck(args[0]);
+      case 'scopeInclude':
+        return this.scopeChange('include', args[0]);
+      case 'scopeExclude':
+        return this.scopeChange('exclude', args[0]);
+      case 'configGet':
+        return this.configGet(args[0], args[1]);
+      case 'configSet':
+        return this.configSet(args[0], args[1]);
       case 'run': {
         const r = this.store.run(int(args[0], 'runId', -1));
         if (!r) throw new ApiError('NOT_FOUND', `no run ${String(args[0])} in this project's store`);
@@ -363,6 +407,11 @@ export class HostApi {
       const anchor = this.store.get(afterId);
       if (!anchor) throw new ApiError('NOT_FOUND', `afterId ${afterId} is not in the history`);
       items = items.filter((i) => i.seq > anchor.seq);
+    }
+    if (cf.inScope !== undefined) {
+      const want = cf.inScope;
+      const inScope = this.inScopeOf(items.map(url));
+      items = items.filter((i) => inScope.get(url(i)) === want);
     }
     return { cf, items };
   }
@@ -594,17 +643,96 @@ export class HostApi {
 
   send(arg: unknown) {
     const input = this.sendInput(arg);
+    const w = this.waitingForHuman(() => this.bridged((b) => b.send(input)));
+    return this.get(this.store.put(w).id);
+  }
+
+  /** A bridge call that may wait for a human in Burp: that wait does not count against the script. */
+  private waitingForHuman<T>(fn: () => T): T {
     const started = Date.now();
     // The bridge may wait up to 120 s for a human, plus transfer time: tell the watchdog first.
     this.onDeadline(Math.max(this.deadline, started + SEND_MAX_WAIT_MS));
     try {
-      const w = this.bridged((b) => b.send(input));
-      return this.get(this.store.put(w).id);
+      return fn();
     } finally {
-      // Time spent waiting for a human in Burp does not count against the script's budget.
       this.deadline += Date.now() - started;
       this.onDeadline(this.deadline);
     }
+  }
+
+  /** isInScope() for each distinct URL, batched; answers are cached for the run. */
+  private inScopeOf(urls: string[]): Map<string, boolean> {
+    const missing = [...new Set(urls)].filter((u) => !this.scopeCache.has(u));
+    for (let i = 0; i < missing.length; i += SCOPE_BATCH) {
+      const batch = missing.slice(i, i + SCOPE_BATCH);
+      const answers = this.bridged((b) => b.scopeCheck(batch));
+      batch.forEach((u, n) => this.scopeCache.set(u, answers[n] === true));
+    }
+    return this.scopeCache;
+  }
+
+  scopeRules() {
+    const all = this.settings('project', ['target.scope']) as { target?: { scope?: Record<string, unknown> } };
+    const sc = all.target?.scope;
+    if (!sc) throw new ApiError('BRIDGE_ERROR', 'Burp exported no target.scope section');
+    const list = (v: unknown) => (Array.isArray(v) ? v : []) as Record<string, unknown>[];
+    return { advanced: sc.advanced_mode === true, include: list(sc.include), exclude: list(sc.exclude) };
+  }
+
+  scopeCheck(arg: unknown) {
+    const one = typeof arg === 'string';
+    const urls = one ? [arg] : arg;
+    if (!Array.isArray(urls) || urls.length === 0 || !urls.every((u) => typeof u === 'string' && HTTP_URL.test(u))) {
+      throw new ApiError('BAD_ARGUMENT', 'scope.check takes an http(s) URL or a non-empty array of them');
+    }
+    const answers = this.inScopeOf(urls as string[]);
+    const out = (urls as string[]).map((u) => answers.get(u) === true);
+    return one ? out[0] : out;
+  }
+
+  scopeChange(op: 'include' | 'exclude', arg: unknown) {
+    if (typeof arg !== 'string' || !HTTP_URL.test(arg)) throw new ApiError('BAD_ARGUMENT', `scope.${op} takes an http(s) URL`);
+    const inScope = this.waitingForHuman(() => this.bridged((b) => b.scopeChange(op, arg)));
+    this.scopeCache.clear();
+    return { ok: true, inScope };
+  }
+
+  private settingsKind(o: unknown): SettingsKind {
+    const opts = plainObject(o, 'options');
+    for (const k of Object.keys(opts)) if (k !== 'user') throw new ApiError('BAD_ARGUMENT', `unknown option ${JSON.stringify(k)}; allowed: user`);
+    if (opts.user !== undefined && typeof opts.user !== 'boolean') throw new ApiError('BAD_ARGUMENT', 'user must be true or false');
+    return opts.user === true ? 'user' : 'project';
+  }
+
+  private settings(kind: SettingsKind, paths: string[]): unknown {
+    const text = this.bridged((b) => b.config(kind, paths));
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new ApiError('BRIDGE_ERROR', `Burp exported settings that are not JSON (${text.length} chars)`);
+    }
+  }
+
+  configGet(p: unknown, o: unknown) {
+    const kind = this.settingsKind(o);
+    const paths = p === undefined || p === null ? [] : typeof p === 'string' ? [p] : p;
+    if (!Array.isArray(paths) || !paths.every((x) => typeof x === 'string' && SETTINGS_PATH.test(x))) {
+      throw new ApiError('BAD_ARGUMENT', 'config.get takes a dot-separated settings path (e.g. "target.scope"), an array of them, or nothing for all');
+    }
+    return redactSecrets(this.settings(kind, paths as string[]));
+  }
+
+  configSet(v: unknown, o: unknown) {
+    const kind = this.settingsKind(o);
+    if (typeof v !== 'object' || v === null || Array.isArray(v) || Object.keys(v).length === 0) {
+      throw new ApiError('BAD_ARGUMENT', 'config.set takes a non-empty object shaped like config.get() output');
+    }
+    if (JSON.stringify(v).includes(JSON.stringify(REDACTED))) {
+      throw new ApiError('BAD_ARGUMENT', `the settings contain ${REDACTED}: config.get() hides secrets, so write back only the keys you change`);
+    }
+    this.waitingForHuman(() => this.bridged((b) => b.configSet(kind, JSON.stringify(v, null, 2))));
+    this.scopeCache.clear();
+    return { applied: true, now: redactSecrets(this.settings(kind, settingsPaths(v as Record<string, unknown>))) };
   }
 
   repeater(arg: unknown) {

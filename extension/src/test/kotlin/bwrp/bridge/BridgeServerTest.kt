@@ -76,6 +76,25 @@ class BridgeServerTest {
     }
 
     @Test
+    fun `when turned off in the tab every call is BRIDGE_DOWN, and calls are timed`() {
+        var on = true
+        val s = BridgeServer(source, token, enabled = { on })
+        s.start()
+        try {
+            fun meta() = http.send(HttpRequest.newBuilder(URI.create(s.url + "/v1/meta")).header("Authorization", "Bearer $token").build(), HttpResponse.BodyHandlers.ofString())
+            kotlin.test.assertNull(s.lastCall)
+            assertEquals(200, meta().statusCode())
+            assertTrue(s.lastCall != null)
+            on = false
+            val r = meta()
+            assertEquals(503, r.statusCode())
+            assertContains(r.body(), "\"code\":\"BRIDGE_DOWN\"")
+        } finally {
+            s.stop()
+        }
+    }
+
+    @Test
     fun `meta reports cursors`() {
         val r = get("/v1/meta")
         assertEquals(200, r.statusCode())

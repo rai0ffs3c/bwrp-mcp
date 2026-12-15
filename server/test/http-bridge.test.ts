@@ -90,3 +90,11 @@ test('a Burp restart (new port and token in bridge.json) needs no MCP restart', 
   assert.equal((await bridge.meta()).instanceId, 'cccc0003'); // re-reads bridge.json
   await second.stop();
 });
+
+test('a bridge turned off in Burp is BRIDGE_DOWN with Burp\'s reason', async (t) => {
+  const fake = await new FakeBridge().start();
+  t.after(() => fake.stop());
+  fake.enabled = false;
+  const bridge = new HttpBridge({ url: fake.url, token: fake.token });
+  await assert.rejects(new Store().sync(bridge), (e: Error & { code?: string }) => e.code === 'BRIDGE_DOWN' && /Bwrp MCP tab/.test(e.message));
+});

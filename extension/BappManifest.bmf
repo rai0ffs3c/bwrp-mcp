@@ -2,8 +2,8 @@ Uuid: 545210c648a6404d97e841d1a6c64307
 ExtensionType: 1
 Name: Bwrp MCP
 RepoName: bwrp-mcp
-ScreenVersion: 0.4.0
-SerialVersion: 1
+ScreenVersion: 0.5.0
+SerialVersion: 2
 MinPlatformVersion: 0
 ProOnly: False
 Author: rai0ffs3c

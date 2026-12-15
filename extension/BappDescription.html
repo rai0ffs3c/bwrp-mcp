@@ -6,7 +6,12 @@ search a project's history with scripts instead of reading truncated tool output
   <li>Messages over 1 MiB are sent as head and true length; bodies are read by range.</li>
   <li>Scanner issues, WebSocket history and Burp Collaborator.</li>
   <li>Agent requests are sent only to targets in Burp's target scope, after a human
-      approves each one (or a host for the session) in a Burp dialog.</li>
+      approves each one in a Burp dialog (or a host, or all, for the session).</li>
+  <li>Agents read the target scope and Burp's settings (secrets redacted); changing them must
+      be enabled in the Bwrp MCP tab and is approved like a request. Settings that load
+      extensions or Bambdas are always refused.</li>
+  <li>A <b>Bwrp MCP</b> tab: on/off switch, approval options, auto-approved targets, agent
+      listener ports, bridge status and a log of the agent's actions.</li>
   <li>Listens on a random loopback port with a per-start bearer token in
       <code>~/.bwrp/bridge.json</code> (mode 0600).</li>
 </ul>

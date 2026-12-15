@@ -15,42 +15,41 @@ import burp.api.montoya.proxy.http.ProxyResponseToBeSentAction
 import burp.api.montoya.ui.settings.SettingsPanelBuilder
 import burp.api.montoya.ui.settings.SettingsPanelPersistence
 import burp.api.montoya.ui.settings.SettingsPanelSetting
-import burp.api.montoya.ui.settings.SettingsPanelWithData
+import burp.api.montoya.persistence.PersistedObject
 
-/** The extension's page in Burp's Settings (saved with the project). */
-class AgentSettings(api: MontoyaApi) {
-    val panel: SettingsPanelWithData = SettingsPanelBuilder.settingsPanel()
+/** [KeyValue] over the extension's data in the Burp project. */
+class ProjectKeyValue(private val data: PersistedObject) : KeyValue {
+    override fun getString(key: String): String? = data.getString(key)
+    override fun setString(key: String, value: String) = data.setString(key, value)
+    override fun getBoolean(key: String): Boolean? = data.getBoolean(key)
+    override fun setBoolean(key: String, value: Boolean) = data.setBoolean(key, value)
+}
+
+/**
+ * Earlier builds kept the agent ports and highlight on a page in Burp's Settings. Reads them
+ * once into the Bwrp MCP tab's settings; the page is registered only for that and removed.
+ */
+fun migrateSettingsPage(api: MontoyaApi, settings: BwrpSettings) {
+    if (settings.initialised) return
+    val panel = SettingsPanelBuilder.settingsPanel()
         .withPersistence(SettingsPanelPersistence.PROJECT_SETTINGS)
         .withTitle(EXTENSION_NAME)
-        .withDescription(
-            "Requests from the AI agent are labelled in Proxy history (Notes, highlight and the " +
-                "\"Agent (Bwrp MCP)\" column). A request is the agent's when it arrives on one of these " +
-                "proxy listener ports: add a listener in Proxy settings that only the agent uses. " +
-                "Nothing is added to the agent's requests. Reload the extension after changing ports " +
-                "to refresh the column.",
-        )
         .withSettings(
-            SettingsPanelSetting.stringSetting(PORTS, ""),
-            SettingsPanelSetting.listSetting(HIGHLIGHT, COLOURS, "Cyan"),
+            SettingsPanelSetting.stringSetting(OLD_PORTS, ""),
+            SettingsPanelSetting.listSetting(OLD_HIGHLIGHT, BwrpSettings.COLOURS, "Cyan"),
         )
-        .withKeywords("bwrp", "Bwrp MCP", "agent", "mcp")
         .build()
-
-    init {
-        api.userInterface().registerSettingsPanel(panel)
-    }
-
-    fun current(): AgentConfig = AgentConfig(
-        ports = Agent.parsePorts(runCatching { panel.getString(PORTS) }.getOrNull()),
-        highlight = runCatching { panel.getString(HIGHLIGHT) }.getOrNull() ?: "Cyan",
-    )
-
-    companion object {
-        const val PORTS = "Agent listener ports (comma separated)"
-        const val HIGHLIGHT = "Highlight agent requests"
-        val COLOURS = listOf("None", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Pink", "Magenta", "Gray")
+    val registration = runCatching { api.userInterface().registerSettingsPanel(panel) }.getOrNull() ?: return
+    try {
+        settings.setHighlight(runCatching { panel.getString(OLD_HIGHLIGHT) }.getOrNull() ?: "Cyan")
+        settings.setPorts(runCatching { panel.getString(OLD_PORTS) }.getOrNull() ?: "")
+    } finally {
+        registration.deregister()
     }
 }
+
+private const val OLD_PORTS = "Agent listener ports (comma separated)"
+private const val OLD_HIGHLIGHT = "Highlight agent requests"
 
 /**
  * Labels the agent's requests as they pass Burp's proxy; never changes a request or response,

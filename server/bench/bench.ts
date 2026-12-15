@@ -136,6 +136,18 @@ class BenchBridge implements Bridge {
   collaboratorHealth(): CollaboratorHealth {
     throw new Error('no');
   }
+  config(): string {
+    throw new Error('no');
+  }
+  configSet(): void {
+    throw new Error('no');
+  }
+  scopeCheck(urls: string[]): boolean[] {
+    return urls.map(() => true);
+  }
+  scopeChange(): boolean {
+    throw new Error('no');
+  }
 }
 
 const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;

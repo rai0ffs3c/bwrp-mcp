@@ -64,6 +64,16 @@ const PRELUDE = String.raw`
       interactions: (payloadId) => call('collabInteractions', [payloadId]),
       health: () => call('collabHealth', []),
     }),
+    scope: Object.freeze({
+      rules: () => call('scopeRules', []),
+      check: (url) => call('scopeCheck', [url]),
+      include: (url) => call('scopeInclude', [url]),
+      exclude: (url) => call('scopeExclude', [url]),
+    }),
+    config: Object.freeze({
+      get: (paths, o) => call('configGet', [paths, o]),
+      set: (settings, o) => call('configSet', [settings, o]),
+    }),
     util: Object.freeze({
       b64decode: (s) => call('b64decode', [s]),
       b64encode: (s) => call('b64encode', [s]),

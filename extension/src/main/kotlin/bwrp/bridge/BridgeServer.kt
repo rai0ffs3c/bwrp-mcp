@@ -25,8 +25,13 @@ import java.util.concurrent.Executors
  *   POST /v1/collaborator/payload?custom_data=<s>
  *   POST /v1/send?host=&port=&secure=&mode=auto|h1|h2               body = raw request bytes
  *   POST /v1/repeater?host=&port=&secure=&name=                     body = raw request bytes
+ *   GET /v1/config?kind=project|user&paths=a.b,c                    Burp's settings as JSON
+ *   POST /v1/config?kind=project|user                               body = JSON fragment to apply
+ *   POST /v1/scope/check                                            body = URLs, one per line; JSON booleans
+ *   POST /v1/scope/include?url=  /  POST /v1/scope/exclude?url=
  *
- * /v1/send goes through [SendGate]: target scope, then a human approval in Burp.
+ * /v1/send goes through [SendGate]: target scope, then a human approval in Burp. Settings and
+ * scope changes go through [SettingsGate]: never code-loading settings, then a human approval.
  *
  * History and items take `inline_max` (bytes): larger messages are deferred, sent as head +
  * length, and read through /raw. History also takes `max_bytes`, a soft budget per reply.
@@ -41,8 +46,15 @@ class BridgeServer(
     port: Int = 0,
     private val actions: ActionSink? = null,
     private val gate: SendGate? = null,
+    private val settingsGate: SettingsGate? = null,
     private val log: (String) -> Unit = {},
+    /** The tab's Enabled switch: when off, every call gets 503 BRIDGE_DOWN. */
+    private val enabled: () -> Boolean = { true },
 ) {
+    /** When the MCP server last called the bridge (authenticated), for the tab. */
+    @Volatile var lastCall: java.time.Instant? = null
+        private set
+
     private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0)
     private val executor: ExecutorService = Executors.newFixedThreadPool(4) { r -> Thread(r, "bwrp-mcp-bridge").apply { isDaemon = true } }
 
@@ -79,6 +91,10 @@ class BridgeServer(
         if (!MessageDigest.isEqual(auth.toByteArray(UTF_8), "Bearer $token".toByteArray(UTF_8))) {
             return send(ex, 401, Json.error("UNAUTHORIZED", "missing or wrong bearer token"))
         }
+        if (!enabled()) {
+            return send(ex, 503, Json.error("BRIDGE_DOWN", "Bwrp MCP is turned off in Burp (Bwrp MCP tab > Enabled)"))
+        }
+        lastCall = java.time.Instant.now()
         val path = ex.requestURI.rawPath
         val q = query(ex.requestURI.rawQuery)
         try {
@@ -111,6 +127,7 @@ class BridgeServer(
             }
             path == "/v1/collaborator/interactions" && actions != null -> ndjson(ex, actions.collaboratorInteractions(q["payload_id"]))
             path == "/v1/collaborator/health" && actions != null -> send(ex, 200, actions.collaboratorHealth())
+            path == "/v1/config" && actions != null -> send(ex, 200, actions.exportOptions(userKind(q), configPaths(q)))
             path == "/v1/meta" -> send(ex, 200, source.meta().toJson())
             path == "/v1/history" -> history(ex, q)
             path.startsWith("/v1/items/") && path.endsWith("/raw") -> raw(ex, path, q)
@@ -136,6 +153,22 @@ class BridgeServer(
                 send(ex, 200, Json.obj { field("ok", true) })
             }
             "/v1/collaborator/payload" -> send(ex, 200, actions.collaboratorPayload(q["custom_data"]))
+            "/v1/scope/check" -> {
+                val urls = String(body(ex, MAX_SETTINGS), UTF_8).split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                if (urls.size > MAX_SCOPE_URLS) throw ActionError(413, "TOO_LARGE", "check at most $MAX_SCOPE_URLS URLs per call")
+                send(ex, 200, urls.joinToString(",", "[", "]") { actions.inScope(it).toString() })
+            }
+            "/v1/scope/include", "/v1/scope/exclude" -> {
+                val gate = settingsGate ?: return send(ex, 404, Json.error("NOT_FOUND", "settings changes are not enabled"))
+                val url = q["url"]?.takeIf { it.isNotBlank() } ?: throw ActionError(400, "BAD_REQUEST", "url is required")
+                gate.scope(path.endsWith("include"), url)
+                send(ex, 200, Json.obj { field("ok", true); field("in_scope", actions.inScope(url)) })
+            }
+            "/v1/config" -> {
+                val gate = settingsGate ?: return send(ex, 404, Json.error("NOT_FOUND", "settings changes are not enabled"))
+                gate.importOptions(userKind(q), String(body(ex, MAX_SETTINGS), UTF_8))
+                send(ex, 200, Json.obj { field("ok", true) })
+            }
             else -> send(ex, 404, Json.error("NOT_FOUND", "unknown endpoint POST $path"))
         }
     }
@@ -157,6 +190,24 @@ class BridgeServer(
             http2 = mode,
             raw = body,
         )
+    }
+
+    private fun body(ex: HttpExchange, max: Int): ByteArray {
+        val b = ex.requestBody.readNBytes(max + 1)
+        if (b.size > max) throw ActionError(413, "TOO_LARGE", "request bodies over $max bytes are refused")
+        return b
+    }
+
+    private fun userKind(q: Map<String, String>): Boolean = when (q["kind"] ?: "project") {
+        "project" -> false
+        "user" -> true
+        else -> throw ActionError(400, "BAD_REQUEST", "kind must be project or user")
+    }
+
+    private fun configPaths(q: Map<String, String>): List<String> {
+        val paths = (q["paths"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        paths.firstOrNull { !CONFIG_PATH.matches(it) }?.let { throw ActionError(400, "BAD_ARGUMENT", "bad settings path \"$it\": use dot-separated keys such as target.scope") }
+        return paths
     }
 
     private fun ndjson(ex: HttpExchange, lines: List<String>) {
@@ -217,6 +268,9 @@ class BridgeServer(
     companion object {
         const val DEFAULT_MAX_BYTES = 32L shl 20
         const val MAX_RAW = 64 shl 20
+        const val MAX_SETTINGS = 8 shl 20
+        const val MAX_SCOPE_URLS = 5000
+        private val CONFIG_PATH = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$")
     }
 
     private fun send(ex: HttpExchange, status: Int, body: String) {

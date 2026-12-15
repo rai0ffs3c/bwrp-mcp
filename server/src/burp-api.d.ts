@@ -7,7 +7,8 @@
 //   project's evidence store. Cite run_id in findings; burp.run(id) reads one back.
 // - Errors throw a BurpError with a `code` (BAD_FILTER, BAD_REGEX, NOT_FOUND,
 //   BAD_ARGUMENT, TOO_LARGE, OUT_OF_SCOPE, DENIED, APPROVAL_TIMEOUT, NO_UI, NOT_AVAILABLE,
-//   COLLABORATOR_UNREACHABLE, BRIDGE_DOWN). Do not catch them to carry on with empty data.
+//   FORBIDDEN_SETTING, BAD_CONFIG, COLLABORATOR_UNREACHABLE, BRIDGE_DOWN). Do not catch them
+//   to carry on with empty data.
 // - State that something is ABSENT only from assertAbsent() with absent === true
 //   (which implies skipped === 0). absent === null means part of the data was not
 //   scanned (time budget), so nothing can be concluded.
@@ -22,6 +23,14 @@
 //   request in a Burp dialog (or allows the host for the session). It may block up to
 //   2 minutes; that wait does not count against timeout_ms. Refusals throw OUT_OF_SCOPE,
 //   DENIED, APPROVAL_TIMEOUT or NO_UI: report them, do not retry around them.
+// - The target scope is the engagement's scope: read it with burp.scope.rules(), check URLs
+//   with burp.scope.check(), and filter history with `inScope: true`. Change it
+//   (scope.include/exclude) or other Burp settings (config.set) only when the human asked.
+//   It works only after they enable config tools in Burp's Bwrp MCP tab (else NOT_AVAILABLE),
+//   and each change is approved in Burp like a send unless they turned approval off.
+//   Settings that load extensions or Bambdas throw FORBIDDEN_SETTING. config.get() shows
+//   secrets as "<redacted>"; config.set() refuses that placeholder, so write back only the
+//   keys you change.
 // - `host` compares the parsed request host exactly; `hostSuffix: "example.com"`
 //   matches a.example.com but not example.com.evil.test. Never match hosts as URL
 //   substrings.
@@ -54,6 +63,8 @@ interface Filter {
   afterId?: string;
   /** Every entry must match in at least one of its parts. Flags: i, m, s, u. */
   match?: { in: Where[]; re: string; flags?: string }[];
+  /** true: only items Burp's target scope includes (Burp's own check, on the full URL); false: only the rest. */
+  inScope?: boolean;
 }
 
 interface Coverage {
@@ -175,6 +186,34 @@ declare const burp: {
     interactions(payloadId?: string): Interaction[];
     /** Whether Burp can resolve the Collaborator polling host (null: cannot be checked). */
     health(): { server: string; polling_host: string | null; polling_resolves: boolean | null; detail: string | null };
+  };
+  scope: {
+    /**
+     * Target > Scope rules as Burp stores them. Simple mode: { enabled, prefix }; advanced mode:
+     * { enabled, protocol, host, port, file } with regexes. exclude wins over include.
+     */
+    rules(): { advanced: boolean; include: Record<string, unknown>[]; exclude: Record<string, unknown>[] };
+    /** Burp's isInScope(), the same check burp.send() makes. An array gives an array of answers. */
+    check(url: string): boolean;
+    check(urls: string[]): boolean[];
+    /** Adds a URL prefix to the scope, after approval in Burp. inScope: the check afterwards. */
+    include(url: string): { ok: true; inScope: boolean };
+    /** Excludes a URL prefix from the scope, after approval in Burp. */
+    exclude(url: string): { ok: true; inScope: boolean };
+  };
+  config: {
+    /**
+     * Burp's settings as Burp exports them (Settings > ... > Save), project or `user: true`.
+     * paths: dot-separated keys such as "proxy.request_listeners" or "target.scope"; none for
+     * all (large: pick what you need). Secret values come back as "<redacted>".
+     */
+    get(paths?: string | string[], o?: { user?: boolean }): Record<string, unknown>;
+    /**
+     * Merges a fragment shaped like get() output into Burp's settings, after approval in Burp
+     * (arrays are replaced whole). `now` re-reads the sections it touched, so you can see what
+     * Burp kept.
+     */
+    set(settings: Record<string, unknown>, o?: { user?: boolean }): { applied: true; now: Record<string, unknown> };
   };
   util: {
     b64decode(s: string): string;

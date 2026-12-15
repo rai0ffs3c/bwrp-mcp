@@ -65,6 +65,15 @@ const body = (req: IncomingMessage) =>
     req.on('end', () => resolve(Buffer.concat(chunks)));
   });
 
+/** Burp-style import: objects merge key by key, anything else (arrays included) is replaced. */
+function merge(into: Record<string, unknown>, from: Record<string, unknown>) {
+  for (const [k, v] of Object.entries(from)) {
+    const cur = into[k];
+    if (v && typeof v === 'object' && !Array.isArray(v) && cur && typeof cur === 'object' && !Array.isArray(cur)) merge(cur as Record<string, unknown>, v as Record<string, unknown>);
+    else into[k] = v;
+  }
+}
+
 export class FakeBridge {
   token = 'secret-token';
   instance = 'aaaa0001';
@@ -82,6 +91,19 @@ export class FakeBridge {
   approvalDelayMs = 0;
   /** What /v1/collaborator/health reports. */
   pollingResolves: boolean | null = true;
+  /** Simple-mode scope prefixes, as Burp's isInScope() would apply them. */
+  scopeInclude: string[] = ['https://app.example.com/'];
+  scopeExclude: string[] = [];
+  /** Project and user settings as Burp would export them. */
+  settings: Record<'project' | 'user', Record<string, unknown>> = {
+    project: { proxy: { request_listeners: [{ listen_mode: 'loopback_only', listener_port: 8080, running: true }] } },
+    user: { proxy: { upstream: { servers: [{ enabled: true, destination_host: '*', proxy_host: 'up.example', auth_type: 'basic', password: 'hunter2', username: 'me' }] } } },
+  };
+  /** What settings and scope changes answer: "allow", or an error code (DENIED, FORBIDDEN_SETTING, ...). */
+  changeDecision = 'allow';
+  /** The Bwrp MCP tab's Enabled switch: off answers every call with 503 BRIDGE_DOWN. */
+  enabled = true;
+  changes: { kind: string; body: string }[] = [];
   sent: { query: URLSearchParams; raw: Buffer }[] = [];
   repeaterTabs: { query: URLSearchParams; raw: Buffer }[] = [];
   requests: string[] = [];
@@ -99,6 +121,10 @@ export class FakeBridge {
     this.requests.push(req.url ?? '');
     if (req.headers.authorization !== `Bearer ${this.token}`) {
       res.writeHead(401).end('{"ok":false,"code":"UNAUTHORIZED"}');
+      return;
+    }
+    if (!this.enabled) {
+      res.writeHead(503).end('{"ok":false,"code":"BRIDGE_DOWN","message":"Bwrp MCP is turned off in Burp (Bwrp MCP tab > Enabled)"}');
       return;
     }
     const u = new URL(req.url ?? '/', 'http://x');
@@ -121,6 +147,26 @@ export class FakeBridge {
       }
       if (p === '/v1/repeater') {
         this.repeaterTabs.push({ query: u.searchParams, raw });
+        return res.end('{"ok":true}');
+      }
+      if (p === '/v1/scope/check') {
+        const urls = raw.toString('utf8').split('\n').filter((x) => x !== '');
+        return res.end(JSON.stringify(urls.map((x) => this.inScope(x))));
+      }
+      if (p === '/v1/scope/include' || p === '/v1/scope/exclude') {
+        await new Promise((r) => setTimeout(r, this.approvalDelayMs));
+        if (this.changeDecision !== 'allow') return err(403, this.changeDecision, `refused: ${this.changeDecision}`);
+        const target = u.searchParams.get('url')!;
+        (p.endsWith('include') ? this.scopeInclude : this.scopeExclude).push(target);
+        this.changes.push({ kind: p, body: target });
+        return res.end(JSON.stringify({ ok: true, in_scope: this.inScope(target) }));
+      }
+      if (p === '/v1/config') {
+        await new Promise((r) => setTimeout(r, this.approvalDelayMs));
+        if (this.changeDecision !== 'allow') return err(403, this.changeDecision, `refused: ${this.changeDecision}`);
+        const kind = u.searchParams.get('kind') === 'user' ? 'user' : 'project';
+        this.changes.push({ kind, body: raw.toString('utf8') });
+        merge(this.settings[kind], JSON.parse(raw.toString('utf8')) as Record<string, unknown>);
         return res.end('{"ok":true}');
       }
       if (p === '/v1/collaborator/payload') {
@@ -149,6 +195,25 @@ export class FakeBridge {
       return res.end(b.subarray(off, off + Number(u.searchParams.get('length') ?? b.length)));
     }
     if (p === '/v1/issues') return nd(this.issueList);
+    if (p === '/v1/config') {
+      const kind = u.searchParams.get('kind') === 'user' ? 'user' : 'project';
+      const all: Record<string, unknown> = kind === 'project'
+        ? { ...this.settings.project, target: { scope: { advanced_mode: false, include: this.scopeInclude.map((prefix) => ({ enabled: true, prefix })), exclude: this.scopeExclude.map((prefix) => ({ enabled: true, prefix })) } } }
+        : this.settings.user;
+      const paths = (u.searchParams.get('paths') ?? '').split(',').filter((x) => x !== '');
+      if (!paths.length) return res.end(JSON.stringify(all));
+      const out: Record<string, unknown> = {};
+      for (const path of paths) {
+        const keys = path.split('.');
+        let v: unknown = all;
+        for (const k of keys) v = (v as Record<string, unknown> | undefined)?.[k];
+        if (v === undefined) continue;
+        let o = out;
+        keys.slice(0, -1).forEach((k) => (o = (o[k] ??= {}) as Record<string, unknown>));
+        o[keys[keys.length - 1]] = v;
+      }
+      return res.end(JSON.stringify(out));
+    }
     if (p === '/v1/collaborator/health') {
       return res.end(JSON.stringify({ server: 'oastify.com', polling_host: 'polling.oastify.com', polling_resolves: this.pollingResolves, detail: this.pollingResolves === false ? 'java.net.UnknownHostException: polling.oastify.com' : null }));
     }
@@ -174,6 +239,10 @@ export class FakeBridge {
 
   get url() {
     return `http://127.0.0.1:${this.port}`;
+  }
+
+  private inScope(x: string): boolean {
+    return this.scopeInclude.some((pre) => x.startsWith(pre)) && !this.scopeExclude.some((pre) => x.startsWith(pre));
   }
 
   async stop() {

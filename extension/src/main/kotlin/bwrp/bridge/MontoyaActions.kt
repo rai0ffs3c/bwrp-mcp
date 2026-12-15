@@ -33,6 +33,22 @@ class MontoyaActions(
 
     override fun inScope(url: String): Boolean = api.scope().isInScope(url)
 
+    override fun includeInScope(url: String) = api.scope().includeInScope(url)
+
+    override fun excludeFromScope(url: String) = api.scope().excludeFromScope(url)
+
+    override fun exportOptions(user: Boolean, paths: List<String>): String {
+        val p = paths.toTypedArray()
+        return try {
+            if (user) api.burpSuite().exportUserOptionsAsJson(*p) else api.burpSuite().exportProjectOptionsAsJson(*p)
+        } catch (e: RuntimeException) {
+            throw ActionError(400, "BAD_ARGUMENT", "Burp cannot export ${paths.ifEmpty { listOf("all") }.joinToString()}: ${e.message ?: e}")
+        }
+    }
+
+    override fun importOptions(user: Boolean, json: String) =
+        if (user) api.burpSuite().importUserOptionsFromJson(json) else api.burpSuite().importProjectOptionsFromJson(json)
+
     override fun send(request: SendRequest): WireItem {
         val service = HttpService.httpService(request.host, request.port, request.secure)
         val req = HttpRequest.httpRequest(service, BurpBytes.byteArray(*request.raw))

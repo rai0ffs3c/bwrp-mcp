@@ -153,7 +153,17 @@ export interface Bridge {
   collaboratorPayload(customData?: string): CollaboratorPayload;
   collaboratorInteractions(payloadId?: string): InteractionWire[];
   collaboratorHealth(): CollaboratorHealth;
+  /** Burp's settings as Burp exports them (JSON text): all, or only the dot-separated paths. */
+  config(kind: SettingsKind, paths: string[]): string;
+  /** Applies a JSON fragment to Burp's settings, after approval in Burp; may block until a human answers. */
+  configSet(kind: SettingsKind, json: string): void;
+  /** Burp's own isInScope() for each URL, in order. */
+  scopeCheck(urls: string[]): boolean[];
+  /** Adds a URL to the target scope or excludes it, after approval; returns isInScope(url) afterwards. */
+  scopeChange(op: 'include' | 'exclude', url: string): boolean;
 }
+
+export type SettingsKind = 'project' | 'user';
 
 export class BridgeError extends Error {
   code: string;
@@ -262,7 +272,7 @@ export class FixtureBridge implements Bridge {
   }
 
   private readOnly(): never {
-    throw new BridgeError('NOT_AVAILABLE', 'the fixture bridge is read-only: connect Burp to send, use Repeater or Collaborator');
+    throw new BridgeError('NOT_AVAILABLE', 'the fixture bridge is read-only: connect Burp to send, use Repeater, Collaborator, scope or settings');
   }
 
   send(): WireItem {
@@ -286,6 +296,22 @@ export class FixtureBridge implements Bridge {
   }
 
   collaboratorHealth(): CollaboratorHealth {
+    return this.readOnly();
+  }
+
+  config(): string {
+    return this.readOnly();
+  }
+
+  configSet(): void {
+    this.readOnly();
+  }
+
+  scopeCheck(): boolean[] {
+    return this.readOnly();
+  }
+
+  scopeChange(): boolean {
     return this.readOnly();
   }
 }
@@ -345,6 +371,16 @@ export class HttpBridge implements Bridge {
       this.conn = null;
       throw new BridgeError('BRIDGE_AUTH', 'bridge rejected the token (stale bridge.json?)');
     }
+    if (res.status === 503) {
+      // Turned off in Burp's Bwrp MCP tab: the extension answers, but serves nothing.
+      let message = 'Bwrp MCP is turned off in Burp';
+      try {
+        message = (JSON.parse(body) as { message?: string }).message ?? message;
+      } catch {
+        /* not JSON */
+      }
+      throw new BridgeError('BRIDGE_DOWN', message);
+    }
     if (!res.ok) throw new BridgeError('BRIDGE_ERROR', `bridge ${path} -> HTTP ${res.status}: ${body.slice(0, 300)}`);
     return body;
   }
@@ -391,6 +427,9 @@ export class HttpBridge implements Bridge {
       throw new BridgeError('BRIDGE_AUTH', 'bridge rejected the token (stale bridge.json?)');
     }
     if (res.status === 404 && method === 'GET' && /^\/v1\/(items|ws)\//.test(path)) return null;
+    if (res.status === 404 && /^\/v1\/(config|scope)/.test(path) && res.body.toString('utf8').includes('unknown endpoint')) {
+      throw new BridgeError('NOT_AVAILABLE', 'the Bwrp MCP extension loaded in Burp is too old for scope and settings: load the current bwrp-mcp.jar in Burp (Extensions > Installed)');
+    }
     if (res.status < 200 || res.status > 299) {
       let code = 'BRIDGE_ERROR';
       let message = `${method} ${path.split('?')[0]} -> HTTP ${res.status}`;
@@ -467,5 +506,25 @@ export class HttpBridge implements Bridge {
 
   collaboratorHealth(): CollaboratorHealth {
     return JSON.parse(this.call('GET', '/v1/collaborator/health')!.toString('utf8')) as CollaboratorHealth;
+  }
+
+  config(kind: SettingsKind, paths: string[]): string {
+    const q = paths.length ? `&paths=${encodeURIComponent(paths.join(','))}` : '';
+    return this.call('GET', `/v1/config?kind=${kind}${q}`)!.toString('utf8');
+  }
+
+  configSet(kind: SettingsKind, json: string): void {
+    // Long timeout: the bridge waits for a human to approve in Burp, as for send.
+    this.call('POST', `/v1/config?kind=${kind}`, Buffer.from(json, 'utf8'), 180_000);
+  }
+
+  scopeCheck(urls: string[]): boolean[] {
+    if (urls.length === 0) return [];
+    return JSON.parse(this.call('POST', '/v1/scope/check', Buffer.from(urls.join('\n'), 'utf8'))!.toString('utf8')) as boolean[];
+  }
+
+  scopeChange(op: 'include' | 'exclude', url: string): boolean {
+    const b = this.call('POST', `/v1/scope/${op}?url=${encodeURIComponent(url)}`, undefined, 180_000);
+    return (JSON.parse(b!.toString('utf8')) as { in_scope: boolean }).in_scope;
   }
 }

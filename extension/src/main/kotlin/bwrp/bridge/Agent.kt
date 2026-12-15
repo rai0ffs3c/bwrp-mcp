@@ -3,11 +3,19 @@ package bwrp.bridge
 /**
  * What marks proxy traffic as the agent's: arriving on one of [ports], Burp proxy listeners
  * that only the agent's browser or HTTP client uses. Nothing is added to the agent's requests.
- * [highlight] is a Burp highlight colour name, or "None".
+ * [highlight] is a Burp highlight colour name, or "None". The rest is what the Bwrp MCP tab
+ * controls: [enabled] (the bridge answers at all), [configTools] (the agent may change Burp's
+ * settings and scope), [alwaysSend] / [alwaysSettings] (no approval dialog), and [autoTargets]
+ * (hosts whose in-scope requests need no dialog).
  */
 class AgentConfig(
     val ports: Set<Int> = emptySet(),
     val highlight: String = "Cyan",
+    val alwaysSend: Boolean = false,
+    val alwaysSettings: Boolean = false,
+    val enabled: Boolean = true,
+    val configTools: Boolean = false,
+    val autoTargets: List<String> = emptyList(),
 )
 
 /**
@@ -25,6 +33,26 @@ object Agent {
         (text ?: "").split(',', ' ', ';', '\n', '\t')
             .mapNotNull { it.trim().toIntOrNull()?.takeIf { p -> p in 1..65535 } }
             .toSortedSet()
+
+    /**
+     * An auto-approved target as the tab stores it: "example.com", "localhost:8080" or
+     * "*.api.com" (subdomains only), lowercased; null when it is none of these.
+     */
+    fun normaliseTarget(text: String): String? {
+        val t = text.trim().lowercase().removePrefix("https://").removePrefix("http://").trimEnd('/')
+        return t.takeIf { TARGET.matches(it) && (it.substringAfterLast(':', "").let { p -> p.isEmpty() || p.toInt() in 1..65535 }) }
+    }
+
+    /** Whether host:port matches one of the [patterns] (see [normaliseTarget]). */
+    fun matchesTarget(patterns: List<String>, host: String, port: Int): Boolean {
+        val h = host.lowercase()
+        return patterns.any { p ->
+            val (ph, pp) = if (p.contains(':')) p.substringBeforeLast(':') to p.substringAfterLast(':').toInt() else p to null
+            (pp == null || pp == port) && if (ph.startsWith("*.")) h.endsWith(ph.substring(1)) else h == ph
+        }
+    }
+
+    private val TARGET = Regex("^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$")
 
     /** The port of a listener interface such as "127.0.0.1:8081" or "[::1]:8081". */
     fun portOf(listenerInterface: String?): Int? =

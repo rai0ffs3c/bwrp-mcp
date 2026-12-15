@@ -88,11 +88,25 @@ export class Runtime implements RuntimeLike {
         const agent = meta.agentPorts.length
           ? `agent proxy listener ports: ${meta.agentPorts.join(', ')} (send your browser/HTTP traffic through one of them)`
           : 'agent proxy listener ports: none set in Burp (your proxy traffic is not labelled)';
-        return `// bridge: ${meta.description}; ${this.store.size} items in ${this.store.dbPath}${dropped}\n// ${agent}`;
+        return `// bridge: ${meta.description}; ${this.store.size} items in ${this.store.dbPath}${dropped}\n// ${agent}\n// ${this.scopeLine()}`;
       } catch (e) {
         return `// bridge: ${(e as BridgeError).code ?? 'BRIDGE_DOWN'} - ${(e as Error).message}`;
       }
     });
+  }
+
+  /** One line naming the target scope, so the agent does not have to guess its targets. */
+  private scopeLine(): string {
+    try {
+      const r = this.host.scopeRules();
+      const show = (xs: Record<string, unknown>[]) => {
+        const on = xs.filter((x) => x.enabled !== false).map((x) => String(x.prefix ?? [x.protocol, x.host, x.port, x.file].filter((v) => v && v !== 'any').join(' ')));
+        return on.length ? on.slice(0, 8).join(', ') + (on.length > 8 ? ` (+${on.length - 8} more)` : '') : 'none';
+      };
+      return `target scope (${r.advanced ? 'advanced' : 'simple'} mode): include ${show(r.include)}; exclude ${show(r.exclude)}`;
+    } catch (e) {
+      return `target scope: unknown (${(e as { code?: string }).code ?? 'ERROR'}: ${(e as Error).message})`;
+    }
   }
 
   execute(code: string, timeoutMs: number, hooks: RunHooks = {}): Promise<ExecuteResult> {

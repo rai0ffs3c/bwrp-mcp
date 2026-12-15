@@ -65,6 +65,18 @@ class Spy implements Bridge {
   collaboratorHealth() {
     return this.inner.collaboratorHealth();
   }
+  config(kind: 'project' | 'user', paths: string[]) {
+    return this.inner.config(kind, paths);
+  }
+  configSet(kind: 'project' | 'user', json: string) {
+    this.inner.configSet(kind, json);
+  }
+  scopeCheck(urls: string[]) {
+    return this.inner.scopeCheck(urls);
+  }
+  scopeChange(op: 'include' | 'exclude', url: string) {
+    return this.inner.scopeChange(op, url);
+  }
 }
 
 test('a reopened store has every item and byte, and syncs only what is new', async () => {
