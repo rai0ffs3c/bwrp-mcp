@@ -54,7 +54,7 @@ Reply, 330 bytes:
 
 **bwrp-mcp**, filter on the parsed host and path (`hostSuffix` also rejects `login.example.com.evil.test`, E3). Reply, 161 bytes:
 ```
-{"ok":true,"result":["p:16 POST login.example.com/common/GetCredentialType"],"stats":{"items_scanned":1,"bytes_scanned":0,"host_calls":1,"ms":1},"overflow":null}
+{"ok":true,"result":["p:16 POST login.example.com/common/GetCredentialType"],"stats":{"items_scanned":1,"bytes_scanned":0,"host_calls":1,"ms":0},"overflow":null}
 ```
 
 ## 3. When did each proof call get its response?
@@ -89,11 +89,11 @@ Printing a 28.4 KB JS bundle returns the first 12.0 KB and an overflow handle in
     "ms": 2
   },
   "overflow": {
-    "handle": "out_762a5aa92798",
+    "handle": "out_0202ebaa7985",
     "totalBytes": 29125,
     "returnedBytes": 12288,
     "sha256": "bef6bd8d3d30a45c9596463109be8404951beb6f4fe3ca9264a3d75e81dd9c50",
-    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_762a5aa92798\", offset: 12288}) for the rest, or print less."
+    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_0202ebaa7985\", offset: 12288}) for the rest, or print less."
   }
 }
 ```

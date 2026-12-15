@@ -1,0 +1,85 @@
+package bwrp.bridge
+
+import burp.api.montoya.MontoyaApi
+import burp.api.montoya.proxy.ProxyHistoryFilter
+import burp.api.montoya.proxy.ProxyHttpRequestResponse
+
+/** Wraps Burp's ByteArray so ranges are read with subArray() instead of copying the whole message. */
+class MontoyaMessage(private val bytes: burp.api.montoya.core.ByteArray, override val bodyOffset: Int) : MessageBytes {
+    override val length: Int get() = bytes.length()
+    override fun slice(from: Int, to: Int): ByteArray = if (from == to) ByteArray(0) else bytes.subArray(from, to).bytes
+}
+
+fun versionString(api: MontoyaApi): String = api.burpSuite().version().toString()
+
+/**
+ * Reads Burp through Montoya. For proxy items the bridge sends what the server actually
+ * saw: `finalRequest()` (after intercept edits) and `originalResponse()` (before any edits
+ * on the way back). `edited` says whether either differs from what the browser had.
+ */
+class MontoyaSource(
+    private val api: MontoyaApi,
+    private val log: TrafficLog,
+    private val instanceId: String,
+) : HistorySource {
+
+    override fun meta(): BridgeMeta {
+        // history() without a filter materialises every item (seconds on large projects);
+        // a filter that keeps nothing visits them cheaply.
+        var maxId = 0L
+        api.proxy().history(ProxyHistoryFilter { maxId = maxOf(maxId, it.id().toLong()); false })
+        return BridgeMeta(
+            instanceId = instanceId,
+            burpVersion = versionString(api),
+            projectId = runCatching { api.project().id() }.getOrDefault(""),
+            projectName = runCatching { api.project().name() }.getOrDefault(""),
+            proxyMaxId = maxId,
+            logMaxSeq = log.maxSeq,
+            logDropped = log.droppedCount,
+        )
+    }
+
+    override fun proxyAfter(afterId: Long, limit: Int): List<WireItem> =
+        api.proxy().history(ProxyHistoryFilter { it.id() > afterId })
+            .sortedBy { it.id() }
+            .take(limit)
+            .map(::wire)
+
+    override fun logAfter(afterSeq: Long, limit: Int): List<WireItem> = log.after(afterSeq, limit)
+
+    override fun item(id: String): WireItem? {
+        if (id.startsWith("p:")) {
+            val n = id.removePrefix("p:").toIntOrNull() ?: return null
+            return api.proxy().history(ProxyHistoryFilter { it.id() == n }).firstOrNull()?.let(::wire)
+        }
+        if (id.startsWith("x:$instanceId.")) {
+            val seq = id.removePrefix("x:$instanceId.").toLongOrNull() ?: return null
+            return log.item(seq)
+        }
+        return null
+    }
+
+    private fun wire(p: ProxyHttpRequestResponse): WireItem {
+        val service = p.httpService()
+        val request = p.finalRequest() ?: p.request()
+        val response = if (p.hasResponse()) p.originalResponse() ?: p.response() else null
+        return WireItem(
+            id = "p:${p.id()}",
+            cursor = p.id().toLong(),
+            source = "proxy",
+            time = p.time().toInstant().toString(),
+            host = service.host(),
+            port = service.port(),
+            secure = service.secure(),
+            method = request.method(),
+            path = request.path(),
+            status = response?.statusCode()?.toInt(),
+            mime = if (p.hasResponse()) p.mimeType().name else null,
+            edited = p.edited(),
+            complete = p.hasResponse(),
+            request = MontoyaMessage(request.toByteArray(), request.bodyOffset()),
+            response = response?.let { MontoyaMessage(it.toByteArray(), it.bodyOffset()) },
+            notes = p.annotations().notes()?.takeIf { it.isNotEmpty() },
+        )
+    }
+}

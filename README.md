@@ -4,27 +4,45 @@ A Code Mode MCP server for Burp Suite. The agent writes a short script that runs
 the Burp history; only what the script prints comes back into the context. History is
 never truncated at the source, and absence claims come with coverage numbers.
 
-Status: **M0 demo**. The MCP server, sandbox and `burp.*` API are real; Burp itself is
-replaced by a recorded fixture (`fixtures/history.ndjson`, synthetic `example.com` data).
-The Kotlin bridge extension is M1.
+Status: **M1**, verified against Burp Suite Professional 2026.12.2. The Burp bridge
+extension (Kotlin) serves byte-exact proxy history and records Repeater/Intruder/Scanner
+traffic; messages over 1 MiB are deferred (head + true length; body read by range). The
+MCP server mirrors it and runs agent scripts in a sandbox. A synthetic fixture (`fixtures/history.ndjson`) still drives the demo
+and tests without Burp.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
+| `extension/` | Burp extension: localhost bridge API, traffic log, token file |
 | `server/src/main.ts` | MCP server over stdio: `burp_api`, `execute`, `read_output` |
 | `server/src/sandbox.ts` | QuickJS/WASM sandbox; no fs, net or process |
 | `server/src/api.ts` | Host side of `burp.*`: query, get, grep, assertAbsent, timeline |
 | `server/src/burp-api.d.ts` | The API as the agent sees it (returned by `burp_api`) |
 | `server/src/store.ts` | Evidence store (in memory in M0, SQLite in M2) |
-| `server/src/bridge.ts` | Bridge interface + fixture bridge |
+| `server/src/bridge.ts` | Bridge interface, HTTP bridge to the extension, fixture bridge |
 | `server/src/output.ts` | 12 KB output ceiling with overflow handles |
 | `server/demo/compare.ts` | Side-by-side demo against a port of PortSwigger's serialiser |
+| `server/demo/live-check.ts` | End-to-end check against a running Burp (aggregates only) |
 | `fixtures/generate.ts` | Builds the synthetic history |
 
 ## Run
 
-Requires Node 24+ (TypeScript runs natively through type stripping).
+Requires Node 24+ (TypeScript runs natively through type stripping) and, for the
+extension, JDK 21+ and Burp Suite 2026.7+.
+
+### Burp extension
+
+```bash
+cd extension && ./gradlew build
+```
+
+Load `extension/build/libs/bwrp-bridge.jar` in Burp: Extensions > Installed > Add >
+Java. The extension listens on a random loopback port and writes
+`~/.bwrp/bridge.json` (mode 0600) with the URL and a per-start token. Set
+`BWRP_BRIDGE_PORT` in Burp's environment for a fixed port.
+
+### MCP server
 
 ```bash
 cd server && npm install
@@ -40,13 +58,23 @@ node demo/compare.ts
 
 The demo writes `server/demo/RESULTS.md`.
 
-Register the server with Claude Code (fixture data):
+With Burp running and the extension loaded:
+
+```bash
+node demo/live-check.ts
+```
+
+Register the server with Claude Code:
 
 ```bash
 claude mcp add bwrp -- node /absolute/path/to/bwrp-mcp/server/src/main.ts
 ```
 
-Set `BWRP_FIXTURE` to use another fixture file.
+| Variable | Effect |
+| --- | --- |
+| `BWRP_BRIDGE_FILE` | Read the bridge URL and token from another file |
+| `BWRP_BRIDGE_URL`, `BWRP_BRIDGE_TOKEN` | Use an explicit bridge |
+| `BWRP_FIXTURE` | Serve a recorded fixture instead of Burp |
 
 ## Design
 

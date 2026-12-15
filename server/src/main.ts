@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // bwrp-mcp MCP server (stdio). Three tools: burp_api, execute, read_output.
 //
-// M0: data comes from a fixture bridge (BWRP_FIXTURE, default ../../fixtures/history.ndjson).
-// M1 replaces it with the Burp extension's localhost bridge; nothing above bridge.ts changes.
+// Data source:
+//   default          the bwrp bridge extension in Burp, found through ~/.bwrp/bridge.json
+//   BWRP_BRIDGE_FILE another bridge.json path
+//   BWRP_BRIDGE_URL + BWRP_BRIDGE_TOKEN  an explicit bridge
+//   BWRP_FIXTURE     a recorded NDJSON fixture instead of Burp (demo, tests)
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -11,7 +14,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { HostApi } from './api.ts';
-import { BridgeError, FixtureBridge } from './bridge.ts';
+import { BridgeError, FixtureBridge, HttpBridge } from './bridge.ts';
 import type { Bridge } from './bridge.ts';
 import { OutputStore } from './output.ts';
 import { runScript } from './sandbox.ts';
@@ -26,9 +29,9 @@ type Content = { type: 'text'; text: string }[];
 
 export function createServer(bridgeFactory: () => Bridge) {
   const store = new Store();
-  const host = new HostApi(store);
-  const outputs = new OutputStore();
   let bridge: Bridge | null = null;
+  const host = new HostApi(store, () => bridge);
+  const outputs = new OutputStore();
 
   async function sync(): Promise<void> {
     try {
@@ -59,7 +62,8 @@ export function createServer(bridgeFactory: () => Bridge) {
       let status = '';
       try {
         await sync();
-        status = `// bridge: ${(await bridge!.meta()).description}; ${store.size} items in the store\n\n`;
+        const dropped = store.logDropped ? `; WARNING: Burp dropped ${store.logDropped} traffic-log entries before sync` : '';
+        status = `// bridge: ${(await bridge!.meta()).description}; ${store.size} items in the store${dropped}\n\n`;
       } catch (e) {
         status = `// bridge: ${(e as BridgeError).code ?? 'BRIDGE_DOWN'} - ${(e as Error).message}\n\n`;
       }
@@ -125,7 +129,11 @@ export function createServer(bridgeFactory: () => Bridge) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const fixture = process.env.BWRP_FIXTURE ?? join(here, '..', '..', 'fixtures', 'history.ndjson');
-  const server = createServer(() => new FixtureBridge(fixture));
+  const env = process.env;
+  const server = createServer(() =>
+    env.BWRP_FIXTURE
+      ? new FixtureBridge(env.BWRP_FIXTURE)
+      : new HttpBridge({ file: env.BWRP_BRIDGE_FILE, url: env.BWRP_BRIDGE_URL, token: env.BWRP_BRIDGE_TOKEN }),
+  );
   await server.connect(new StdioServerTransport());
 }

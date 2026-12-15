@@ -10,12 +10,18 @@
 //   scanned (time budget), so nothing can be concluded.
 // - A partial value is always an object with `len` (true size) and `slice`; there is
 //   no truncation marker inside any string.
+// - Messages over 1 MiB are DEFERRED: headers are always searchable, but their bodies
+//   stay in Burp. Scans skip deferred bodies (they show up in `skipped`/`skippedIds`)
+//   unless you pass `deep: true`, which reads them from Burp (up to 256 MiB each; slower).
+//   get() returns a 64 KiB slice of a deferred body by default; ask for other slices
+//   with `body: { offset, length }` (max 8 MiB per call).
 // - `host` compares the parsed request host exactly; `hostSuffix: "example.com"`
 //   matches a.example.com but not example.com.evil.test. Never match hosts as URL
 //   substrings.
 
 type Where = 'url' | 'req.headers' | 'req.body' | 'resp.headers' | 'resp.body';
-type Source = 'proxy' | 'repeater' | 'intruder' | 'scanner' | 'extension';
+/** proxy, repeater, intruder, scanner, extension, or another Burp tool name in lowercase. */
+type Source = string;
 
 interface Filter {
   source?: Source[];
@@ -35,13 +41,22 @@ interface Filter {
 }
 
 interface Coverage {
+  /** Items whose requested parts were all read. */
   scannedItems: number;
   scannedBytes: number;
+  /** Items with a requested part not read: deferred body without deep, body > 256 MiB, or time budget. */
   skipped: number;
+  /** Up to 20 skipped ids. */
+  skippedIds: string[];
+}
+
+interface ScanOptions {
+  /** Read deferred (> 1 MiB) bodies from Burp so they are scanned too. */
+  deep?: boolean;
 }
 
 interface ItemMeta {
-  /** "p:<n>" = proxy history, "x:<n>" = other tools (Repeater, Intruder, ...). */
+  /** "p:<n>" = proxy history (Burp's own id), "x:<instance>.<n>" = other tools (Repeater, Intruder, ...). */
   id: string;
   source: Source;
   time: string;
@@ -52,7 +67,12 @@ interface ItemMeta {
   path: string;
   status: number | null;
   mime: string | null;
+  /** true when Burp's proxy or tool changed the request or response in flight. */
   edited: boolean;
+  /** false while Burp still waits for the response (resp is null until then). */
+  complete: boolean;
+  /** true when a message is over 1 MiB and its body stays in Burp until read. */
+  deferred: boolean;
   reqLen: number;
   respLen: number;
 }
@@ -62,9 +82,12 @@ interface Body {
   encoding: 'utf8' | 'base64';
   /** True size in bytes of the whole body. */
   len: number;
-  sha256: string;
+  /** sha256 of the whole body; null when only a slice of a deferred body was read. */
+  sha256: string | null;
   /** Present when `text` is only part of the body. */
   slice?: { offset: number; length: number };
+  /** Present when the body is deferred (only the slice was read from Burp). */
+  deferred?: true;
 }
 
 interface Msg {
@@ -81,8 +104,8 @@ interface Item extends ItemMeta {
 
 declare const burp: {
   /** Items matching the filter, metadata only. Default limit 50, max 1000. */
-  query(f?: Filter, o?: { limit?: number; order?: 'asc' | 'desc' }): { items: ItemMeta[]; total: number; returned: number; cursor: string | null } & Coverage;
-  /** One full item. Bodies are complete unless o.body asks for a slice. Throws NOT_FOUND. */
+  query(f?: Filter, o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions): { items: ItemMeta[]; total: number; returned: number; cursor: string | null } & Coverage;
+  /** One item. Bodies are complete unless deferred or o.body asks for a slice. Throws NOT_FOUND. */
   get(id: string, o?: { body?: { offset?: number; length?: number } }): Item;
   /** All values of a header, case-insensitive. Pure helper, no host call. */
   header(item: Item, part: 'req' | 'resp', name: string): string[];
@@ -90,13 +113,13 @@ declare const burp: {
   grep(
     f: Filter | undefined,
     re: string,
-    o: { in: Where[]; flags?: string; context?: number; max?: number },
+    o: { in: Where[]; flags?: string; context?: number; max?: number } & ScanOptions,
   ): { hits: { id: string; in: Where; offset: number; snippet: Body }[]; totalHits: number; more: number } & Coverage;
   /** Exhaustive search for a literal string or { re }. The only valid basis for an absence claim. */
   assertAbsent(
     needle: string | { re: string; flags?: string },
     f: Filter | undefined,
-    o: { in: Where[] },
+    o: { in: Where[] } & ScanOptions,
   ): { absent: boolean | null; hitCount: number; firstHits: { id: string; in: Where; offset: number }[] } & Coverage;
   /** Compact rows in history order. */
   timeline(f?: Filter): { rows: { id: string; time: string; source: Source; method: string; host: string; path: string; status: number | null }[] } & Coverage;

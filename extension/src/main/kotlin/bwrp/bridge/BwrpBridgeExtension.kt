@@ -1,0 +1,39 @@
+package bwrp.bridge
+
+import burp.api.montoya.BurpExtension
+import burp.api.montoya.MontoyaApi
+import java.security.SecureRandom
+import java.util.HexFormat
+
+/**
+ * Burp entry point. Starts the localhost bridge on a random free port (or BWRP_BRIDGE_PORT),
+ * writes ~/.bwrp/bridge.json, and records non-proxy traffic. Unloading stops everything.
+ */
+class BwrpBridgeExtension : BurpExtension {
+    override fun initialize(api: MontoyaApi) {
+        api.extension().setName("bwrp bridge")
+        val random = SecureRandom()
+        val instanceId = HexFormat.of().formatHex(ByteArray(4).also(random::nextBytes))
+        val token = HexFormat.of().formatHex(ByteArray(32).also(random::nextBytes))
+        val port = System.getenv("BWRP_BRIDGE_PORT")?.toIntOrNull() ?: 0
+        val out = api.logging()::logToOutput
+
+        val log = TrafficLog(instanceId)
+        val httpRegistration = api.http().registerHttpHandler(log)
+        val source = MontoyaSource(api, log, instanceId)
+        val server = BridgeServer(source, token, port) { api.logging().logToError(it) }
+        server.start()
+
+        val file = BridgeFile()
+        val version = versionString(api)
+        file.write(server.url, token, instanceId, version)
+        out("bwrp bridge $instanceId listening on ${server.url}; token in ${file.path}")
+
+        api.extension().registerUnloadingHandler {
+            server.stop()
+            httpRegistration.deregister()
+            file.remove(instanceId)
+            out("bwrp bridge $instanceId stopped")
+        }
+    }
+}

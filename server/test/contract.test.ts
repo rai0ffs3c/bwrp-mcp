@@ -24,6 +24,14 @@ before(async () => {
 
 const run = (code: string, opts = OPTS) => runScript(code, host, opts);
 
+async function deferredHost() {
+  // Same fixture, but messages over 16 KiB are deferred: the 29 KB JS bundle (p:13) is.
+  const bridge = new FixtureBridge(FIXTURE, { inlineMax: 16 << 10 });
+  const store = new Store();
+  await store.sync(bridge);
+  return new HostApi(store, () => bridge);
+}
+
 test('no returned string carries a truncation marker', async () => {
   const r = await run(`return [burp.get('p:23'), burp.get('p:13', { body: { offset: 10, length: 50 } }), burp.grep({}, 'canary', { in: ['req.body'] })];`);
   assert.equal(r.ok, true);
@@ -104,6 +112,38 @@ test('the sandbox has no fs, net or process', async () => {
 test('the burp object cannot be replaced or extended', async () => {
   const r = await run(`'use strict'; try { burp.query = () => 1; return 'mutated'; } catch (e) { return e.name; }`);
   assert.equal(r.result, 'TypeError');
+});
+
+test('deferred bodies are skipped, not silently missed, unless deep', async () => {
+  const h = await deferredHost();
+  const f = { host: 'teams.example.com', path: 'bundle' };
+  const shallow = h.assertAbsent('GetCredentialType', f, { in: ['resp.body'] });
+  assert.equal(shallow.absent, null);
+  assert.deepEqual(shallow.skippedIds, ['p:13']);
+  const deep = h.assertAbsent('GetCredentialType', f, { in: ['resp.body'], deep: true });
+  assert.equal(deep.absent, false);
+  assert.equal(deep.skipped, 0);
+  // Headers of a deferred message are always searchable.
+  assert.equal(h.assertAbsent('application/javascript', f, { in: ['resp.headers'] }).absent, false);
+  // query with a body match reports the unknown item instead of dropping it.
+  const q = h.query({ match: [{ in: ['resp.body'], re: 'GetCredentialType' }] });
+  assert.equal(q.total, 0);
+  assert.ok(q.skippedIds.includes('p:13'));
+  assert.equal(h.query({ match: [{ in: ['resp.body'], re: 'GetCredentialType' }] }, { deep: true }).total, 1);
+});
+
+test('get() reads a deferred body by slice, with its true length', async () => {
+  const h = await deferredHost();
+  const item = h.get('p:13', { body: { offset: 0, length: 10 } });
+  const b = item.resp!.body;
+  assert.equal(b.deferred, true);
+  assert.equal(b.text, '/*bundle*/');
+  assert.equal(b.sha256, null);
+  assert.ok(b.len > 29_000);
+  assert.deepEqual(b.slice, { offset: 0, length: 10 });
+  const tail = h.get('p:13', { body: { offset: b.len - 2, length: 100 } }).resp!.body;
+  assert.equal(tail.text, '";');
+  assert.equal(h.query({ path: 'bundle' }).items[0].deferred, true);
 });
 
 test('runaway scripts are interrupted', async () => {

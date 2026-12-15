@@ -24,8 +24,8 @@ const filler = (n: number) => {
 };
 
 interface WireItem {
-  seq: number;
   id: string;
+  cursor: number;
   source: 'proxy' | 'repeater';
   time: string;
   host: string;
@@ -36,6 +36,7 @@ interface WireItem {
   status: number | null;
   mime: string | null;
   edited: boolean;
+  complete: boolean;
   req_b64: string;
   resp_b64: string | null;
   notes: string | null;
@@ -61,7 +62,8 @@ function add(o: {
 }) {
   clock += o.stepMs ?? 700 + Math.floor(rand() * 2500);
   const source = o.source ?? 'proxy';
-  const id = source === 'proxy' ? `p:${++proxyId}` : `x:${++extId}`;
+  const cursor = source === 'proxy' ? ++proxyId : ++extId;
+  const id = source === 'proxy' ? `p:${cursor}` : `x:${cursor}`;
   const reqBody = o.reqBody ?? '';
   const reqHead = [`${o.method} ${o.path} HTTP/1.1`, `Host: ${o.host}`, ...o.reqHeaders.map(([k, v]) => `${k}: ${v}`)]
     .concat(reqBody ? [`Content-Length: ${Buffer.byteLength(reqBody)}`] : [])
@@ -79,8 +81,8 @@ function add(o: {
     resp = `${finalHead}${sep}${respBody}`;
   }
   items.push({
-    seq: items.length + 1,
     id,
+    cursor,
     source,
     time: new Date(clock).toISOString(),
     host: o.host,
@@ -91,6 +93,7 @@ function add(o: {
     status,
     mime: o.mime ?? null,
     edited: false,
+    complete: true,
     req_b64: Buffer.from(req).toString('base64'),
     resp_b64: resp === null ? null : Buffer.from(resp).toString('base64'),
     notes: null,

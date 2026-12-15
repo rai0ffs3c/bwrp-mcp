@@ -5,8 +5,16 @@
 //   - every scan reports coverage, and absence is only claimed with skipped === 0;
 //   - bad input throws an ApiError with a code, never an empty result.
 
+import type { Bridge, Part } from './bridge.ts';
 import type { Message, StoredItem, Store } from './store.ts';
 import { sha256 } from './store.ts';
+
+/** Deferred bodies above this size are never pulled for a deep scan; they stay "skipped". */
+export const DEEP_MAX_BYTES = 256 << 20;
+const RAW_CHUNK = 32 << 20;
+/** Default and maximum bytes get() returns for a deferred body. */
+const DEFERRED_SLICE_DEFAULT = 64 << 10;
+const DEFERRED_SLICE_MAX = 8 << 20;
 
 export class ApiError extends Error {
   code: string;
@@ -33,17 +41,28 @@ export interface Filter {
 }
 
 export interface Coverage {
+  /** Items whose requested parts were all read. */
   scannedItems: number;
   scannedBytes: number;
+  /** Items with a requested part that was not read (deferred body without deep, too large, timeout). */
   skipped: number;
+  /** Up to 20 of the skipped ids, so a script can follow up on them. */
+  skippedIds: string[];
 }
 
 export interface Body {
   text: string;
   encoding: 'utf8' | 'base64';
   len: number;
-  sha256: string;
+  /** sha256 of the whole body; null when only a slice of a deferred body was read. */
+  sha256: string | null;
   slice?: { offset: number; length: number };
+  deferred?: true;
+}
+
+export interface ScanOptions {
+  /** Read deferred (large) bodies from Burp to scan them. Up to 256 MiB each. */
+  deep?: boolean;
 }
 
 /** Counters for the current execute() run, reported in its stats. */
@@ -120,26 +139,11 @@ function url(item: StoredItem): string {
   return `${scheme}://${item.host}${port}${item.path}`;
 }
 
-/** Text of one part, decoded the way regexes see it. Bytes are counted on the raw buffer. */
-function part(item: StoredItem, where: Where): { text: string; bytes: number } {
-  const msg = (m: Message | null, which: 'head' | 'body') => {
-    if (!m) return { text: '', bytes: 0 };
-    const b = which === 'head' ? m.head : m.body;
-    return { text: which === 'head' ? b.toString('latin1') : b.toString('utf8'), bytes: b.length };
-  };
-  switch (where) {
-    case 'url': {
-      const u = url(item);
-      return { text: u, bytes: Buffer.byteLength(u) };
-    }
-    case 'req.headers':
-      return msg(item.req, 'head');
-    case 'req.body':
-      return msg(item.req, 'body');
-    case 'resp.headers':
-      return msg(item.resp, 'head');
-    case 'resp.body':
-      return msg(item.resp, 'body');
+function decode(shown: Buffer): { text: string; encoding: Body['encoding'] } {
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(shown), encoding: 'utf8' };
+  } catch {
+    return { text: shown.toString('base64'), encoding: 'base64' };
   }
 }
 
@@ -147,16 +151,7 @@ function body(b: Buffer, slice?: { offset?: number; length?: number }): Body {
   const len = b.length;
   const offset = Math.max(0, Math.min(len, slice?.offset ?? 0));
   const length = Math.max(0, Math.min(len - offset, slice?.length ?? len));
-  const shown = b.subarray(offset, offset + length);
-  let text: string;
-  let encoding: Body['encoding'] = 'utf8';
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(shown);
-  } catch {
-    text = shown.toString('base64');
-    encoding = 'base64';
-  }
-  const out: Body = { text, encoding, len, sha256: sha256(b) };
+  const out: Body = { ...decode(b.subarray(offset, offset + length)), len, sha256: sha256(b) };
   if (offset !== 0 || length !== len) out.slice = { offset, length };
   return out;
 }
@@ -174,19 +169,32 @@ function meta(item: StoredItem) {
     status: item.status,
     mime: item.mime,
     edited: item.edited,
-    reqLen: item.req.raw.length,
-    respLen: item.resp?.raw.length ?? 0,
+    complete: item.complete,
+    deferred: item.req.deferred || (item.resp?.deferred ?? false),
+    reqLen: item.req.len,
+    respLen: item.resp?.len ?? 0,
   };
 }
 
+const newCoverage = (): Coverage => ({ scannedItems: 0, scannedBytes: 0, skipped: 0, skippedIds: [] });
+const skip = (cov: Coverage, id: string) => {
+  cov.skipped++;
+  if (cov.skippedIds.length < 20) cov.skippedIds.push(id);
+};
+
 export class HostApi {
   private readonly store: Store;
+  private readonly bridge: () => Bridge | null;
+  /** Small cache of deferred bodies pulled for deep scans, so grep after query does not refetch. */
+  private readonly bodyCache = new Map<string, Buffer>();
+  private bodyCacheBytes = 0;
   stats: RunStats = { itemsScanned: 0, bytesScanned: 0, hostCalls: 0 };
   /** Wall-clock deadline for scans; items past it are reported as skipped. */
   deadline = Number.POSITIVE_INFINITY;
 
-  constructor(store: Store) {
+  constructor(store: Store, bridge: () => Bridge | null = () => null) {
     this.store = store;
+    this.bridge = bridge;
   }
 
   resetRun(deadline: number) {
@@ -197,15 +205,16 @@ export class HostApi {
   /** Dispatch from the sandbox. `args` is the decoded JSON argument array. */
   call(name: string, args: unknown[]): unknown {
     this.stats.hostCalls++;
+    const opt = <T>(v: unknown) => (v ?? undefined) as T | undefined;
     switch (name) {
       case 'query':
-        return this.query(args[0], args[1] as { limit?: number; order?: 'asc' | 'desc' } | undefined);
+        return this.query(args[0], opt<{ limit?: number; order?: 'asc' | 'desc' } & ScanOptions>(args[1]));
       case 'get':
-        return this.get(args[0], args[1] as { body?: { offset?: number; length?: number } } | undefined);
+        return this.get(args[0], opt<{ body?: { offset?: number; length?: number } }>(args[1]));
       case 'grep':
-        return this.grep(args[0], args[1], args[2] as { in: Where[]; flags?: string; context?: number; max?: number });
+        return this.grep(args[0], args[1], args[2] as { in: Where[]; flags?: string; context?: number; max?: number } & ScanOptions);
       case 'assertAbsent':
-        return this.assertAbsent(args[0], args[1], args[2] as { in: Where[] });
+        return this.assertAbsent(args[0], args[1], args[2] as { in: Where[] } & ScanOptions);
       case 'timeline':
         return this.timeline(args[0]);
       case 'b64decode':
@@ -221,6 +230,58 @@ export class HostApi {
     }
   }
 
+  /** Reads part of a message from Burp. Offsets are relative to the whole message. */
+  private raw(id: string, part: Part, offset: number, length: number): Buffer {
+    const b = this.bridge();
+    if (!b) throw new ApiError('BRIDGE_DOWN', 'no bridge to read the deferred body from');
+    try {
+      return b.raw(id, part, offset, length);
+    } catch (e) {
+      throw new ApiError((e as { code?: string }).code ?? 'BRIDGE_DOWN', (e as Error).message);
+    }
+  }
+
+  private deferredBody(item: StoredItem, part: Part, m: Message): Buffer | null {
+    const key = `${item.id}/${part}`;
+    const cached = this.bodyCache.get(key);
+    if (cached) return cached;
+    const total = m.len - m.bodyOffset;
+    if (total > DEEP_MAX_BYTES) return null;
+    const chunks: Buffer[] = [];
+    for (let off = 0; off < total; off += RAW_CHUNK) {
+      if (Date.now() > this.deadline) return null;
+      chunks.push(this.raw(item.id, part, m.bodyOffset + off, Math.min(RAW_CHUNK, total - off)));
+    }
+    const buf = Buffer.concat(chunks);
+    this.bodyCache.set(key, buf);
+    this.bodyCacheBytes += buf.length;
+    for (const [k, v] of this.bodyCache) {
+      if (this.bodyCacheBytes <= 512 << 20) break;
+      this.bodyCache.delete(k);
+      this.bodyCacheBytes -= v.length;
+    }
+    return buf;
+  }
+
+  /** Text of one part as regexes see it, or null when it was not read (deferred, too large, timeout). */
+  private part(item: StoredItem, where: Where, deep: boolean): { text: string; bytes: number } | null {
+    if (where === 'url') {
+      const u = url(item);
+      return { text: u, bytes: Buffer.byteLength(u) };
+    }
+    const [p, which] = where.split('.') as [Part, 'headers' | 'body'];
+    const m = p === 'req' ? item.req : item.resp;
+    if (!m) return { text: '', bytes: 0 };
+    if (which === 'headers') return { text: m.head.toString('latin1'), bytes: m.head.length };
+    let b = m.body;
+    if (b === null) {
+      if (!deep) return null;
+      b = this.deferredBody(item, p, m);
+      if (b === null) return null;
+    }
+    return { text: b.toString('utf8'), bytes: b.length };
+  }
+
   /** Items passing metadata filters, in history order, honouring afterId. */
   private candidates(f: unknown): { cf: CompiledFilter; items: StoredItem[] } {
     const cf = compileFilter(f);
@@ -234,37 +295,59 @@ export class HostApi {
     return { cf, items };
   }
 
-  /** Runs the filter's content matches; returns matching items and coverage. */
-  private scan(f: unknown): { matched: StoredItem[]; cov: Coverage; cf: CompiledFilter } {
+  /**
+   * Applies the filter's content matches. An item is excluded when a match entry is
+   * definitely false; it is "skipped" when the answer depends on a part that was not read.
+   */
+  private scan(f: unknown, deep: boolean): { matched: StoredItem[]; cov: Coverage } {
     const { cf, items } = this.candidates(f);
-    const cov: Coverage = { scannedItems: 0, scannedBytes: 0, skipped: 0 };
+    const cov = newCoverage();
     const matched: StoredItem[] = [];
     for (const item of items) {
-      if (Date.now() > this.deadline) {
-        cov.skipped++;
+      if (cf.match.length === 0) {
+        cov.scannedItems++;
+        matched.push(item);
         continue;
       }
-      cov.scannedItems++;
-      let ok = true;
-      for (const m of cf.match) {
-        let any = false;
-        for (const w of m.in) {
-          const p = part(item, w);
-          cov.scannedBytes += p.bytes;
-          if (m.re.test(p.text)) any = true;
-        }
-        if (!any) ok = false;
+      if (Date.now() > this.deadline) {
+        skip(cov, item.id);
+        continue;
       }
-      if (ok) matched.push(item);
+      let excluded = false;
+      let unknown = false;
+      for (const m of cf.match) {
+        let hit = false;
+        let unread = false;
+        for (const w of m.in) {
+          const p = this.part(item, w, deep);
+          if (p === null) {
+            unread = true;
+            continue;
+          }
+          cov.scannedBytes += p.bytes;
+          if (m.re.test(p.text)) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit && unread) unknown = true;
+        if (!hit && !unread) excluded = true;
+      }
+      if (excluded) cov.scannedItems++;
+      else if (unknown) skip(cov, item.id);
+      else {
+        cov.scannedItems++;
+        matched.push(item);
+      }
     }
     this.stats.itemsScanned += cov.scannedItems;
     this.stats.bytesScanned += cov.scannedBytes;
-    return { matched, cov, cf };
+    return { matched, cov };
   }
 
-  query(f: unknown, o?: { limit?: number; order?: 'asc' | 'desc' }) {
+  query(f: unknown, o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions) {
     const limit = Math.max(1, Math.min(1000, o?.limit ?? 50));
-    const { matched, cov } = this.scan(f);
+    const { matched, cov } = this.scan(f, o?.deep === true);
     const ordered = o?.order === 'desc' ? [...matched].reverse() : matched;
     const page = ordered.slice(0, limit);
     return {
@@ -280,21 +363,36 @@ export class HostApi {
     if (typeof id !== 'string') throw new ApiError('BAD_ARGUMENT', 'get(id): id must be a string such as "p:12"');
     const item = this.store.get(id);
     if (!item) throw new ApiError('NOT_FOUND', `no item ${id}`);
-    const msg = (m: Message) => ({ line: m.line, headers: m.headers, body: body(m.body, o?.body) });
-    return { ...meta(item), notes: item.notes, req: msg(item.req), resp: item.resp ? msg(item.resp) : null };
+    const msg = (m: Message, p: Part) => ({ line: m.line, headers: m.headers, body: this.bodyOf(item, p, m, o?.body) });
+    return { ...meta(item), notes: item.notes, req: msg(item.req, 'req'), resp: item.resp ? msg(item.resp, 'resp') : null };
   }
 
-  grep(f: unknown, re: unknown, o: { in: Where[]; flags?: string; context?: number; max?: number }) {
+  private bodyOf(item: StoredItem, p: Part, m: Message, slice?: { offset?: number; length?: number }): Body {
+    if (m.body !== null) return body(m.body, slice);
+    const len = m.len - m.bodyOffset;
+    const offset = Math.max(0, Math.min(len, slice?.offset ?? 0));
+    const length = Math.max(0, Math.min(len - offset, DEFERRED_SLICE_MAX, slice?.length ?? DEFERRED_SLICE_DEFAULT));
+    const bytes = length === 0 ? Buffer.alloc(0) : this.raw(item.id, p, m.bodyOffset + offset, length);
+    return { ...decode(bytes), len, sha256: null, slice: { offset, length: bytes.length }, deferred: true };
+  }
+
+  grep(f: unknown, re: unknown, o: { in: Where[]; flags?: string; context?: number; max?: number } & ScanOptions) {
     const where = checkWhere(o?.in, 'grep options');
     const rx = compile(re, o?.flags, 'g');
     const ctx = Math.max(0, Math.min(400, o?.context ?? 60));
     const max = Math.max(1, Math.min(500, o?.max ?? 50));
-    const { matched, cov } = this.scan(f);
+    const deep = o?.deep === true;
+    const { matched, cov } = this.scan(f, deep);
     const hits: { id: string; in: Where; offset: number; snippet: Body }[] = [];
     let total = 0;
     for (const item of matched) {
+      let unread = false;
       for (const w of where) {
-        const p = part(item, w);
+        const p = this.part(item, w, deep);
+        if (p === null) {
+          unread = true;
+          continue;
+        }
         cov.scannedBytes += p.bytes;
         this.stats.bytesScanned += p.bytes;
         rx.lastIndex = 0;
@@ -303,38 +401,42 @@ export class HostApi {
           if (hits.length < max) {
             const start = Math.max(0, m.index - ctx);
             const end = Math.min(p.text.length, m.index + m[0].length + ctx);
-            hits.push({
-              id: item.id,
-              in: w,
-              offset: m.index,
-              snippet: { text: p.text.slice(start, end), encoding: 'utf8', len: p.text.length, sha256: '', slice: { offset: start, length: end - start } },
-            });
+            hits.push({ id: item.id, in: w, offset: m.index, snippet: { text: p.text.slice(start, end), encoding: 'utf8', len: p.text.length, sha256: null, slice: { offset: start, length: end - start } } });
           }
           if (m[0] === '') rx.lastIndex++;
         }
+      }
+      if (unread) {
+        cov.scannedItems--;
+        skip(cov, item.id);
       }
     }
     return { hits, totalHits: total, more: total - hits.length, ...cov };
   }
 
-  assertAbsent(needle: unknown, f: unknown, o: { in: Where[] }) {
+  assertAbsent(needle: unknown, f: unknown, o: { in: Where[] } & ScanOptions) {
     const where = checkWhere(o?.in, 'assertAbsent options');
     let rx: RegExp;
     if (typeof needle === 'string') rx = compile(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), undefined, 'g');
     else if (needle && typeof needle === 'object' && 're' in needle) rx = compile((needle as { re: string }).re, (needle as { flags?: string }).flags, 'g');
     else throw new ApiError('BAD_ARGUMENT', 'needle must be a string or { re, flags? }');
+    const deep = o?.deep === true;
     const { items } = this.candidates(f);
-    const cov: Coverage = { scannedItems: 0, scannedBytes: 0, skipped: 0 };
+    const cov = newCoverage();
     const firstHits: { id: string; in: Where; offset: number }[] = [];
     let hitCount = 0;
     for (const item of items) {
       if (Date.now() > this.deadline) {
-        cov.skipped++;
+        skip(cov, item.id);
         continue;
       }
-      cov.scannedItems++;
+      let unread = false;
       for (const w of where) {
-        const p = part(item, w);
+        const p = this.part(item, w, deep);
+        if (p === null) {
+          unread = true;
+          continue;
+        }
         cov.scannedBytes += p.bytes;
         rx.lastIndex = 0;
         for (let m = rx.exec(p.text); m; m = rx.exec(p.text)) {
@@ -343,6 +445,8 @@ export class HostApi {
           if (m[0] === '') rx.lastIndex++;
         }
       }
+      if (unread) skip(cov, item.id);
+      else cov.scannedItems++;
     }
     this.stats.itemsScanned += cov.scannedItems;
     this.stats.bytesScanned += cov.scannedBytes;
@@ -352,7 +456,7 @@ export class HostApi {
   }
 
   timeline(f: unknown) {
-    const { matched, cov } = this.scan(f);
+    const { matched, cov } = this.scan(f, false);
     return {
       rows: matched.map((i) => ({ id: i.id, time: i.time, source: i.source, method: i.method, host: i.host, path: i.path, status: i.status })),
       ...cov,
