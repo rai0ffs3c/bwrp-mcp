@@ -21,7 +21,40 @@ class MontoyaSource(
     private val api: MontoyaApi,
     private val log: TrafficLog,
     private val instanceId: String,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : HistorySource {
+
+    /**
+     * Burp rebuilds a whole message whenever it is touched: 4-5 s for an 800 MB response. A
+     * deep scan or a slice reads one message in several ranges, so the last two messages read
+     * are kept for [HOT_TTL_MS]. Only the reference is held, never a copy.
+     */
+    private class Hot(val message: MessageBytes, val at: Long)
+
+    private val hot = object : LinkedHashMap<String, Hot>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Hot>?) = size > 2
+    }
+
+    override fun message(id: String, part: String): MessageBytes? {
+        val key = "$id/$part"
+        synchronized(hot) {
+            hot[key]?.takeIf { clock() - it.at < HOT_TTL_MS }?.let { return it.message }
+        }
+        val m = if (id.startsWith("p:")) {
+            // Build only the part asked for; item() would also touch the other one.
+            val n = id.removePrefix("p:").toIntOrNull() ?: return null
+            val p = api.proxy().history(ProxyHistoryFilter { it.id() == n }).firstOrNull() ?: return null
+            when (part) {
+                "req" -> (p.finalRequest() ?: p.request()).let { MontoyaMessage(it.toByteArray(), it.bodyOffset()) }
+                "resp" -> if (p.hasResponse()) (p.originalResponse() ?: p.response()).let { MontoyaMessage(it.toByteArray(), it.bodyOffset()) } else null
+                else -> null
+            }
+        } else {
+            item(id)?.message(part)
+        } ?: return null
+        synchronized(hot) { hot[key] = Hot(m, clock()) }
+        return m
+    }
 
     override fun meta(): BridgeMeta {
         // history() without a filter materialises every item (seconds on large projects);
@@ -62,6 +95,10 @@ class MontoyaSource(
             return log.item(seq)
         }
         return null
+    }
+
+    companion object {
+        const val HOT_TTL_MS = 60_000L
     }
 
     private fun wire(p: ProxyHttpRequestResponse): WireItem {

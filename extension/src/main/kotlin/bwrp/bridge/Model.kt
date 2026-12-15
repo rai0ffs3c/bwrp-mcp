@@ -129,4 +129,7 @@ interface HistorySource {
 
     /** One item by its wire id ("p:12" or "x:<instance>.<seq>"), or null. */
     fun item(id: String): WireItem?
+
+    /** One message ("req" or "resp") of an item, for byte-range reads. */
+    fun message(id: String, part: String): MessageBytes? = item(id)?.message(part)
 }

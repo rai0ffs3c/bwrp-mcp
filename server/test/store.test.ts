@@ -74,6 +74,8 @@ test('a reopened store has every item and byte, and syncs only what is new', asy
   const before = first.get('p:23')!;
   const reqBody = Buffer.from(before.req.body!);
   const respHead = Buffer.from(before.resp!.head);
+  const reqHeaders = before.req.headers;
+  const beforeTime = before.time;
   first.close();
 
   const spy = new Spy(new FixtureBridge(FIXTURE));
@@ -84,10 +86,44 @@ test('a reopened store has every item and byte, and syncs only what is new', asy
   const after = second.get('p:23')!;
   assert.ok(after.req.body!.equals(reqBody));
   assert.ok(after.resp!.head.equals(respHead));
-  assert.deepEqual(after.req.headers, before.req.headers);
-  assert.equal(after.time, before.time);
-  assert.deepEqual(second.all().map((i) => i.id), first.all().map((i) => i.id));
+  assert.deepEqual(after.req.headers, reqHeaders);
+  assert.equal(after.time, beforeTime);
+  assert.equal(second.all().length, first.all().length);
+  assert.deepEqual(second.all().map((i) => i.id), first.all().map((i) => i.id)); // ids are metadata, still in memory
   second.close();
+});
+
+test('a schema v2 database (WITHOUT ROWID blobs) migrates to v3 with every byte', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = tmpRoot();
+  const store = new Store({ root });
+  await store.sync(new Spy(new FixtureBridge(FIXTURE)));
+  const original = Buffer.from(store.get('p:23')!.req.body!);
+  const originalHead = Buffer.from(store.get('p:13')!.resp!.head);
+  store.recordRun({ code: 'return 1', ok: true, stdout: 'kept', result: 1, stats: {} });
+  const path = store.dbPath!;
+  store.close();
+  // Rewrite it into the v2 layout.
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE blobs (item_id TEXT NOT NULL, part TEXT NOT NULL, head BLOB NOT NULL, body BLOB, PRIMARY KEY (item_id, part)) WITHOUT ROWID;
+    INSERT INTO blobs SELECT i.id, CASE m.key % 2 WHEN 0 THEN 'req' ELSE 'resp' END, m.head, m.body FROM msgs m JOIN items i ON i.seq = m.key / 2;
+    DROP TABLE msgs; UPDATE meta SET value = '2' WHERE key = 'schema_version';`);
+  db.close();
+  const reopened = new Store({ root });
+  assert.equal(await reopened.sync(new Spy(new FixtureBridge(FIXTURE))), 0);
+  assert.ok(reopened.get('p:23')!.req.body!.equals(original));
+  assert.ok(reopened.get('p:13')!.resp!.head.equals(originalHead));
+  assert.equal(reopened.run(1)!.stdout, 'kept');
+  reopened.close();
+  const { statSync: st } = await import('node:fs');
+  assert.equal(st(`${path}.v2.bak`).mode & 0o777, 0o600); // the old layout is kept as a backup
+  const backup = new DatabaseSync(`${path}.v2.bak`);
+  assert.equal(backup.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value, '2');
+  backup.close();
+  const check = new DatabaseSync(path);
+  assert.equal(check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value, '3');
+  assert.equal(check.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'blobs'").get()!.n, 0);
+  check.close();
 });
 
 test('the database is private and in WAL mode', async () => {
@@ -143,7 +179,7 @@ test('project keys are file-safe and do not collide', () => {
 test('execute replies carry a run_id that burp.run reads back, across restarts', async () => {
   const root = tmpRoot();
   const connect = async () => {
-    const server = createServer(() => new Spy(new FixtureBridge(FIXTURE)), { root });
+    const server = createServer({ bridge: () => new Spy(new FixtureBridge(FIXTURE)), root });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
     const client = new Client({ name: 't', version: '0' });

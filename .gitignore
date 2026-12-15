@@ -4,3 +4,5 @@ node_modules/
 extension/build/
 extension/.gradle/
 extension/.kotlin/
+dist/
+*.tgz

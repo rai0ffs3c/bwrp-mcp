@@ -4,8 +4,10 @@ A Code Mode MCP server for Burp Suite. The agent writes a short script that runs
 the Burp history; only what the script prints comes back into the context. History is
 never truncated at the source, and absence claims come with coverage numbers.
 
-Status: **M3** (actions: send with scope check and approval, Repeater, Scanner issues,
-WebSocket, Collaborator). M2 was verified against Burp Suite Professional 2026.12.2. The Burp bridge
+Status: **M4** (hardening, large projects, packaging). Script execution runs in a worker
+thread under a watchdog, so host-side work that never ends (a catastrophic regex) costs one
+TIMEOUT, not the server. On a synthetic 100,000-item project (1.1 GB of messages) a new
+session opens in 0.35 s and an exhaustive absence check over all bodies takes about 4 s. The Burp bridge
 extension (Kotlin) serves byte-exact proxy history and records Repeater/Intruder/Scanner
 traffic; messages over 1 MiB are deferred (head + true length; body read by range). The
 MCP server mirrors it into a SQLite evidence store per Burp project
@@ -27,6 +29,8 @@ and tests without Burp.
 | `server/src/store.ts` | SQLite evidence store: items, raw heads and bodies, cursors, run log |
 | `server/src/bridge.ts` | Bridge interface, HTTP bridge to the extension, fixture bridge |
 | `server/src/output.ts` | 12 KB output ceiling with overflow handles |
+| `server/src/runtime.ts`, `worker.ts`, `isolated.ts` | Execution runtime, its worker thread, and the watchdog around it |
+| `server/bench/bench.ts` | Large-project benchmark (`npm run bench -- 100000`) |
 | `server/demo/compare.ts` | Side-by-side demo against a port of PortSwigger's serialiser |
 | `server/demo/live-check.ts` | End-to-end check against a running Burp (aggregates only) |
 | `server/demo/actions-check.ts` | M3 check: issues, WebSocket, Collaborator, refused send; `--send <id>` replays with approval |
@@ -74,11 +78,25 @@ With Burp running and the extension loaded:
 node demo/live-check.ts
 ```
 
-Register the server with Claude Code:
+Register the server with Claude Code, from source:
 
 ```bash
 claude mcp add bwrp -- node /absolute/path/to/bwrp-mcp/server/src/main.ts
 ```
+
+Or build the npm package (Node does not run TypeScript from `node_modules`, so the package
+ships compiled JavaScript) and install it:
+
+```bash
+cd server && npm pack
+```
+
+```bash
+npm install -g ./bwrp-mcp-0.4.0.tgz && claude mcp add bwrp -- bwrp-mcp
+```
+
+The extension's `BappManifest.bmf` and `BappDescription.html` are ready for a BApp Store
+submission.
 
 | Variable | Effect |
 | --- | --- |

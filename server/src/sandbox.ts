@@ -6,6 +6,9 @@ import { getQuickJS } from 'quickjs-emscripten';
 import type { QuickJSContext, QuickJSHandle } from 'quickjs-emscripten';
 import type { HostApi } from './api.ts';
 
+/** Most a script may print in one run. Past it the script stops with OUTPUT_LIMIT. */
+export const STDOUT_LIMIT = 64 << 20;
+
 export interface RunOptions {
   timeoutMs: number;
   memoryBytes: number;
@@ -78,6 +81,7 @@ function errorFrom(ctx: QuickJSContext, h: QuickJSHandle): RunResult['error'] {
   const msg = e.message ?? String(e);
   let code = e.code ?? (e.name === 'SyntaxError' ? 'SYNTAX_ERROR' : 'SCRIPT_ERROR');
   if (/interrupted/i.test(msg)) code = 'TIMEOUT';
+  if (msg.startsWith('OUTPUT_LIMIT:')) code = 'OUTPUT_LIMIT';
   if (/out of memory/i.test(msg)) code = 'MEMORY_LIMIT';
   const m = /script\.js:(\d+)/.exec(e.stack ?? '');
   // The user's code is wrapped in a function on line 1, so its line N is file line N + 1.
@@ -97,7 +101,12 @@ export async function runScript(code: string, host: HostApi, opts: RunOptions): 
   const ctx = rt.newContext();
   let stdout = '';
   try {
+    let overLimit = false;
     const printFn = ctx.newFunction('__print', (s) => {
+      if (overLimit || stdout.length > STDOUT_LIMIT) {
+        overLimit = true;
+        return { error: ctx.newError({ name: 'BurpError', message: `OUTPUT_LIMIT: the script printed more than ${STDOUT_LIMIT} characters; print less (the store keeps the data)` }) };
+      }
       stdout += ctx.getString(s) + '\n';
     });
     ctx.setProp(ctx.global, '__print', printFn);

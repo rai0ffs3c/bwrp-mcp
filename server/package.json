@@ -1,20 +1,22 @@
 {
   "name": "bwrp-mcp",
-  "version": "0.0.1",
-  "description": "Code Mode MCP server for Burp Suite (M0 demo: fixture bridge)",
+  "version": "0.4.0",
+  "description": "Code Mode MCP server for Burp Suite: agents run scripts next to an untruncated Burp history",
   "type": "module",
   "private": true,
   "engines": {
     "node": ">=24"
   },
   "bin": {
-    "bwrp-mcp": "src/main.ts"
+    "bwrp-mcp": "dist/main.js"
   },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && cp src/burp-api.d.ts dist/burp-api.d.ts",
     "start": "node src/main.ts",
-    "test": "node --test test/*.test.ts",
-    "fixtures": "node ../fixtures/generate.ts",
-    "typecheck": "tsc -p tsconfig.json"
+    "test": "node --test --test-timeout=120000 test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "bench": "node bench/bench.ts",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -24,5 +26,15 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rai0ffs3c/bwrp-mcp.git",
+    "directory": "server"
   }
 }

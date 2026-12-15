@@ -43,7 +43,7 @@ Reply, 341 bytes:
   }
 }
 
-{"ok":true,"run_id":1,"result":null,"stats":{"items_scanned":14,"bytes_scanned":31662,"host_calls":2,"ms":8},"overflow":null}
+{"ok":true,"run_id":1,"result":null,"stats":{"items_scanned":14,"bytes_scanned":31662,"host_calls":2,"ms":9},"overflow":null}
 ```
 
 ## 2. Which requests call GetCredentialType?
@@ -63,7 +63,7 @@ Reply, 341 bytes:
 
 **bwrp-mcp**: Burp's own request time on every row, headers parsed whatever the line ending. Reply, 794 bytes:
 ```
-{"ok":true,"run_id":3,"result":["p:23  proxy  2026-12-10T14:49:11.826Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:12 GMT","p:24  proxy  2026-12-10T14:49:13.646Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:13 GMT","p:25  proxy  2026-12-10T14:49:16.001Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:16 GMT","p:26  proxy  2026-12-10T14:49:18.517Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:18 GMT","p:27  proxy  2026-12-10T14:49:21.040Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:21 GMT","p:28  proxy  2026-12-10T14:49:21.891Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:22 GMT","x:1  repeater  2026-12-10T14:49:24.293Z  /proofs/DisableTfa  403  Thu, 10 Dec 2026 14:49:24 GMT"],"stats":{"items_scanned":7,"bytes_scanned":0,"host_calls":8,"ms":3},"overflow":null}
+{"ok":true,"run_id":3,"result":["p:23  proxy  2026-12-10T14:49:11.826Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:12 GMT","p:24  proxy  2026-12-10T14:49:13.646Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:13 GMT","p:25  proxy  2026-12-10T14:49:16.001Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:16 GMT","p:26  proxy  2026-12-10T14:49:18.517Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:18 GMT","p:27  proxy  2026-12-10T14:49:21.040Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:21 GMT","p:28  proxy  2026-12-10T14:49:21.891Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:22 GMT","x:1  repeater  2026-12-10T14:49:24.293Z  /proofs/DisableTfa  403  Thu, 10 Dec 2026 14:49:24 GMT"],"stats":{"items_scanned":7,"bytes_scanned":0,"host_calls":8,"ms":2},"overflow":null}
 ```
 
 ## 4. A mistake in the call
@@ -90,11 +90,11 @@ Printing a 28.4 KB JS bundle returns the first 12.0 KB and an overflow handle in
     "ms": 1
   },
   "overflow": {
-    "handle": "out_ec933d6e9335",
+    "handle": "out_a5c9502c9714",
     "totalBytes": 29125,
     "returnedBytes": 12288,
     "sha256": "bef6bd8d3d30a45c9596463109be8404951beb6f4fe3ca9264a3d75e81dd9c50",
-    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_ec933d6e9335\", offset: 12288}) for the rest, or print less."
+    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_a5c9502c9714\", offset: 12288}) for the rest, or print less."
   }
 }
 ```

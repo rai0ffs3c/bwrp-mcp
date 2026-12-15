@@ -1,0 +1,13 @@
+Uuid: 545210c648a6404d97e841d1a6c64307
+ExtensionType: 1
+Name: bwrp bridge
+RepoName: bwrp-mcp
+ScreenVersion: 0.4.0
+SerialVersion: 1
+MinPlatformVersion: 0
+ProOnly: False
+Author: rai0ffs3c
+ShortDescription: Byte-exact Burp history and gated actions for the bwrp-mcp Code Mode MCP server.
+EntryPoint: build/libs/bwrp-bridge.jar
+BuildCommand: ./gradlew build
+SupportedProducts: Pro, Community

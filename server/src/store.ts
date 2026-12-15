@@ -72,7 +72,8 @@ export function sha256(b: Buffer): string {
   return createHash('sha256').update(b).digest('hex');
 }
 
-function headInfo(head: Buffer): { line: string; headers: [string, string][] } {
+/** Start line and headers of a raw head (CRLF or bare LF). */
+export function headInfo(head: Buffer): { line: string; headers: [string, string][] } {
   const lines = head.toString('latin1').split(/\r?\n/);
   const headers: [string, string][] = [];
   for (const l of lines.slice(1)) {
@@ -97,7 +98,7 @@ export function deferredMessage(head: Buffer, len: number, off: number): Message
 /** How long sync keeps re-fetching an item that has no response yet. */
 const PENDING_GIVE_UP_MS = 5 * 60_000;
 const PENDING_REFETCH_PER_SYNC = 50;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -126,13 +127,13 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE INDEX IF NOT EXISTS items_host ON items (host);
 CREATE INDEX IF NOT EXISTS items_time ON items (time_ms);
-CREATE TABLE IF NOT EXISTS blobs (
-  item_id TEXT NOT NULL,
-  part TEXT NOT NULL,
+-- One row per message, keyed seq*2 (request) / seq*2+1 (response): an integer rowid lookup.
+-- head comes first, so reading it never touches the overflow pages of a large body.
+CREATE TABLE IF NOT EXISTS msgs (
+  key INTEGER PRIMARY KEY,
   head BLOB NOT NULL,
-  body BLOB,
-  PRIMARY KEY (item_id, part)
-) WITHOUT ROWID;
+  body BLOB
+);
 CREATE TABLE IF NOT EXISTS ws (
   seq INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
@@ -171,6 +172,23 @@ CREATE TABLE IF NOT EXISTS runs (
   stats TEXT NOT NULL
 );
 `;
+
+/** v1/v2 kept messages in a WITHOUT ROWID table keyed by (item_id, part), slow for large blobs. */
+function migrateToV3(db: DatabaseSync): void {
+  const has = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'blobs'").get();
+  if (!has) return;
+  db.exec('BEGIN');
+  try {
+    db.exec(`INSERT OR REPLACE INTO msgs (key, head, body)
+      SELECT i.seq * 2 + (b.part = 'resp'), b.head, b.body FROM blobs b JOIN items i ON i.id = b.item_id`);
+    db.exec('DROP TABLE blobs');
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  db.exec('VACUUM');
+}
 
 export interface RunRecord {
   code: string;
@@ -266,11 +284,22 @@ export class Store {
       chmodSync(path, 0o600);
       db.exec('PRAGMA journal_mode = WAL');
     }
-    db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
+    // Reads of large bodies go through the OS page cache instead of copies into SQLite's own.
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -65536; PRAGMA mmap_size = 8589934592; PRAGMA temp_store = MEMORY;');
     db.exec(SCHEMA);
     const version = (db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as Row | undefined)?.value;
-    // Schema changes so far only add tables (CREATE TABLE IF NOT EXISTS above), so older files upgrade in place.
     if (version !== undefined && Number(version) > SCHEMA_VERSION) throw new Error(`${path} has schema ${version}; this build reads up to ${SCHEMA_VERSION}`);
+    if (version !== undefined && Number(version) < 3) {
+      // Keep a consistent copy of the old file before changing its layout (runs are not re-syncable).
+      if (path !== ':memory:') {
+        const backup = `${path}.v${version}.bak`;
+        if (!existsSync(backup)) {
+          db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
+          chmodSync(backup, 0o600);
+        }
+      }
+      migrateToV3(db);
+    }
     db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
     if (fresh) db.prepare("INSERT OR REPLACE INTO meta VALUES ('project_id', ?)").run(projectId);
     this.db = db;
@@ -286,9 +315,10 @@ export class Store {
           req_len = excluded.req_len, req_body_offset = excluded.req_body_offset, req_deferred = excluded.req_deferred,
           resp_len = excluded.resp_len, resp_body_offset = excluded.resp_body_offset, resp_deferred = excluded.resp_deferred
         RETURNING seq`),
-      putBlob: db.prepare('INSERT OR REPLACE INTO blobs (item_id, part, head, body) VALUES (?, ?, ?, ?)'),
-      dropBlob: db.prepare('DELETE FROM blobs WHERE item_id = ? AND part = ?'),
-      body: db.prepare('SELECT body FROM blobs WHERE item_id = ? AND part = ?'),
+      putMsg: db.prepare('INSERT OR REPLACE INTO msgs (key, head, body) VALUES (?, ?, ?)'),
+      dropMsg: db.prepare('DELETE FROM msgs WHERE key = ?'),
+      head: db.prepare('SELECT head FROM msgs WHERE key = ?'),
+      body: db.prepare('SELECT body FROM msgs WHERE key = ?'),
       setMeta: db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)'),
       run: db.prepare('INSERT INTO runs (time, code, ok, stdout, result, error, stats) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING run_id'),
       upsertWs: db.prepare(`INSERT INTO ws (id, time, time_ms, ws_id, direction, host, port, secure, path, edited, payload_len, payload_deferred, payload)
@@ -310,17 +340,16 @@ export class Store {
       this.wsList.push(this.wsItem(r));
     }
     this.instanceId = meta.get('instance_id') ?? null;
-    const heads = new Map<string, Buffer>();
-    for (const r of db.prepare('SELECT item_id, part, head FROM blobs').iterate() as Iterable<Row>) heads.set(`${r.item_id}/${r.part}`, buf(r.head as Uint8Array));
+    // Metadata only: heads and bodies stay on disk until something reads them.
     for (const r of db.prepare('SELECT * FROM items ORDER BY seq').iterate() as Iterable<Row>) {
       const id = String(r.id);
+      const seq = Number(r.seq);
       const msg = (part: 'req' | 'resp'): Message | null => {
-        const head = heads.get(`${id}/${part}`);
-        if (!head) return null;
-        return this.message(id, part, head, Number(r[`${part}_len`]), Number(r[`${part}_body_offset`]), r[`${part}_deferred`] === 1);
+        if (r[`${part}_len`] === null) return null;
+        return this.message(seq, part, Number(r[`${part}_len`]), Number(r[`${part}_body_offset`]), r[`${part}_deferred`] === 1);
       };
       const item: StoredItem = {
-        seq: Number(r.seq),
+        seq,
         id,
         source: String(r.source),
         time: String(r.time),
@@ -344,18 +373,30 @@ export class Store {
     }
   }
 
-  /** A message whose body is read from the database on each access (never held in memory). */
-  private message(id: string, part: 'req' | 'resp', head: Buffer, len: number, off: number, deferred: boolean): Message {
+  /** A message whose head and body are read from the database on each access (never held in memory). */
+  private message(seq: number, part: 'req' | 'resp', len: number, off: number, deferred: boolean): Message {
     const stmts = () => this.stmts;
+    const key = seq * 2 + (part === 'resp' ? 1 : 0);
+    const head = (): Buffer => {
+      const row = stmts().head.get(key) as Row | undefined;
+      return row ? buf(row.head as Uint8Array) : Buffer.alloc(0);
+    };
     return {
       len,
       bodyOffset: off,
-      ...headInfo(head),
-      head,
       deferred,
+      get head(): Buffer {
+        return head();
+      },
+      get line(): string {
+        return headInfo(head()).line;
+      },
+      get headers(): [string, string][] {
+        return headInfo(head()).headers;
+      },
       get body(): Buffer | null {
         if (deferred) return null;
-        const row = stmts().body.get(id, part) as Row | undefined;
+        const row = stmts().body.get(key) as Row | undefined;
         return row?.body ? buf(row.body as Uint8Array) : Buffer.alloc(0);
       },
     };
@@ -369,11 +410,12 @@ export class Store {
       w.status, w.mime, w.edited ? 1 : 0, w.complete ? 1 : 0, w.notes,
       req.len, req.off, req.deferred ? 1 : 0, resp?.len ?? null, resp?.off ?? null, resp?.deferred ? 1 : 0,
     ) as Row;
-    this.stmts.putBlob.run(w.id, 'req', req.head, req.body);
-    if (resp) this.stmts.putBlob.run(w.id, 'resp', resp.head, resp.body);
-    else this.stmts.dropBlob.run(w.id, 'resp');
+    const seq = Number(row.seq);
+    this.stmts.putMsg.run(seq * 2, req.head, req.body);
+    if (resp) this.stmts.putMsg.run(seq * 2 + 1, resp.head, resp.body);
+    else this.stmts.dropMsg.run(seq * 2 + 1);
     const item: StoredItem = {
-      seq: Number(row.seq),
+      seq,
       id: w.id,
       source: w.source,
       time: w.time,
@@ -388,8 +430,8 @@ export class Store {
       edited: w.edited,
       notes: w.notes,
       complete: w.complete,
-      req: this.message(w.id, 'req', req.head, req.len, req.off, req.deferred),
-      resp: resp ? this.message(w.id, 'resp', resp.head, resp.len, resp.off, resp.deferred) : null,
+      req: this.message(seq, 'req', req.len, req.off, req.deferred),
+      resp: resp ? this.message(seq, 'resp', resp.len, resp.off, resp.deferred) : null,
     };
     const old = this.byId.get(w.id);
     this.byId.set(w.id, item);

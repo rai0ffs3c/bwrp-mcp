@@ -198,8 +198,9 @@ class BridgeServer(
 
     private fun raw(ex: HttpExchange, path: String, q: Map<String, String>) {
         val id = URLDecoder.decode(path.removePrefix("/v1/items/").removeSuffix("/raw"), UTF_8)
-        val item = source.item(id) ?: return send(ex, 404, Json.error("NOT_FOUND", "no item $id"))
-        val m = item.message(q["part"] ?: "") ?: return send(ex, 404, Json.error("NOT_FOUND", "item $id has no part ${q["part"]}"))
+        val part = q["part"] ?: ""
+        if (part != "req" && part != "resp") return send(ex, 400, Json.error("BAD_REQUEST", "part must be req or resp"))
+        val m = source.message(id, part) ?: return send(ex, 404, Json.error("NOT_FOUND", "no $part for item $id"))
         val offset = (q["offset"]?.toLongOrNull() ?: 0L).coerceIn(0L, m.length.toLong()).toInt()
         val length = (q["length"]?.toLongOrNull() ?: MAX_RAW.toLong()).coerceIn(0L, MAX_RAW.toLong()).toInt()
         val end = minOf(m.length.toLong(), offset.toLong() + length).toInt()

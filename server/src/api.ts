@@ -7,11 +7,13 @@
 
 import type { Bridge, InteractionWire, Part, SendInput } from './bridge.ts';
 import type { Message, StoredItem, Store, WsItem } from './store.ts';
-import { sha256 } from './store.ts';
+import { headInfo, sha256 } from './store.ts';
 
 /** Deferred bodies above this size are never pulled for a deep scan; they stay "skipped". */
 export const DEEP_MAX_BYTES = 256 << 20;
 const RAW_CHUNK = 32 << 20;
+/** Longest a send may block: Burp's approval dialog times out at 120 s; the bridge call at 180 s. */
+const SEND_MAX_WAIT_MS = 190_000;
 /** Default and maximum bytes get() returns for a deferred body. */
 const DEFERRED_SLICE_DEFAULT = 64 << 10;
 const DEFERRED_SLICE_MAX = 8 << 20;
@@ -75,6 +77,42 @@ export interface RunStats {
 const FILTER_KEYS = new Set(['source', 'host', 'hostSuffix', 'method', 'path', 'status', 'since', 'until', 'afterId', 'match']);
 const FLAGS_OK = /^[imsu]*$/;
 
+/** Optional typed filter fields: undefined/null means "not set"; a wrong type is BAD_FILTER. */
+function optStr(v: unknown, name: string): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new ApiError('BAD_FILTER', `${name} must be a string`);
+  return v;
+}
+function optTime(v: unknown, name: string): number | undefined {
+  const s = optStr(v, name);
+  if (s === undefined) return undefined;
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) throw new ApiError('BAD_FILTER', `${name} must be an ISO-8601 time`);
+  return t;
+}
+function optStrArr(v: unknown, name: string): string[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new ApiError('BAD_FILTER', `${name} must be an array of strings`);
+  return v as string[];
+}
+function optIntArr(v: unknown, name: string): number[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || !v.every((x) => Number.isInteger(x))) throw new ApiError('BAD_FILTER', `${name} must be an array of integers`);
+  return v as number[];
+}
+function plainObject(v: unknown, name: string): Record<string, unknown> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw new ApiError('BAD_FILTER', `${name} must be an object`);
+  return v as Record<string, unknown>;
+}
+
+/** An optional integer option: undefined/null gives the default; anything else must be an integer. */
+function int(v: unknown, name: string, def: number): number {
+  if (v === undefined || v === null) return def;
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ApiError('BAD_ARGUMENT', `${name} must be an integer (got ${JSON.stringify(v)})`);
+  return v;
+}
+
 function compile(re: unknown, flags: unknown, extra = ''): RegExp {
   if (typeof re !== 'string' || re === '') throw new ApiError('BAD_REGEX', 'regex must be a non-empty string');
   const f = flags === undefined ? '' : flags;
@@ -98,25 +136,23 @@ interface CompiledFilter {
 }
 
 function compileFilter(f: unknown): CompiledFilter {
-  if (f === undefined || f === null) f = {};
-  if (typeof f !== 'object' || Array.isArray(f)) throw new ApiError('BAD_FILTER', 'filter must be an object');
-  const flt = f as Filter;
+  const flt = plainObject(f, 'filter');
   for (const k of Object.keys(flt)) if (!FILTER_KEYS.has(k)) throw new ApiError('BAD_FILTER', `unknown filter key ${JSON.stringify(k)}; allowed: ${[...FILTER_KEYS].join(', ')}`);
-  const arr = <T>(v: T[] | undefined, name: string): T[] | undefined => {
-    if (v === undefined) return undefined;
-    if (!Array.isArray(v)) throw new ApiError('BAD_FILTER', `${name} must be an array`);
-    return v;
-  };
-  const sources = arr(flt.source, 'source');
-  const methods = arr(flt.method, 'method')?.map((m) => String(m).toUpperCase());
-  const statuses = arr(flt.status, 'status');
-  const host = flt.host?.toLowerCase();
-  const suffix = flt.hostSuffix?.toLowerCase().replace(/^\./, '');
-  const path = flt.path === undefined ? undefined : compile(flt.path, undefined);
-  const since = flt.since === undefined ? undefined : Date.parse(flt.since);
-  const until = flt.until === undefined ? undefined : Date.parse(flt.until);
-  if (Number.isNaN(since) || Number.isNaN(until)) throw new ApiError('BAD_FILTER', 'since/until must be ISO-8601 times');
-  const match = (arr(flt.match, 'match') ?? []).map((m, i) => ({ in: checkWhere(m?.in, `match[${i}]`), re: compile(m?.re, m?.flags) }));
+  const sources = optStrArr(flt.source, 'source');
+  const methods = optStrArr(flt.method, 'method')?.map((m) => m.toUpperCase());
+  const statuses = optIntArr(flt.status, 'status');
+  const host = optStr(flt.host, 'host')?.toLowerCase();
+  const suffix = optStr(flt.hostSuffix, 'hostSuffix')?.toLowerCase().replace(/^\./, '');
+  const pathSrc = optStr(flt.path, 'path');
+  const path = pathSrc === undefined ? undefined : compile(pathSrc, undefined);
+  const since = optTime(flt.since, 'since');
+  const until = optTime(flt.until, 'until');
+  optStr(flt.afterId, 'afterId');
+  if (flt.match !== undefined && flt.match !== null && !Array.isArray(flt.match)) throw new ApiError('BAD_FILTER', 'match must be an array of { in, re, flags? }');
+  const match = ((flt.match ?? []) as unknown[]).map((raw, i) => {
+    const m = plainObject(raw, `match[${i}]`);
+    return { in: checkWhere(m.in, `match[${i}]`), re: compile(m.re, m.flags) };
+  });
   return {
     match,
     test(item) {
@@ -149,8 +185,8 @@ function decode(shown: Buffer): { text: string; encoding: Body['encoding'] } {
 
 function body(b: Buffer, slice?: { offset?: number; length?: number }): Body {
   const len = b.length;
-  const offset = Math.max(0, Math.min(len, slice?.offset ?? 0));
-  const length = Math.max(0, Math.min(len - offset, slice?.length ?? len));
+  const offset = Math.max(0, Math.min(len, int(slice?.offset, 'body.offset', 0)));
+  const length = Math.max(0, Math.min(len - offset, int(slice?.length, 'body.length', len)));
   const out: Body = { ...decode(b.subarray(offset, offset + length)), len, sha256: sha256(b) };
   if (offset !== 0 || length !== len) out.slice = { offset, length };
   return out;
@@ -191,6 +227,8 @@ export class HostApi {
   stats: RunStats = { itemsScanned: 0, bytesScanned: 0, hostCalls: 0 };
   /** Wall-clock deadline for scans; items past it are reported as skipped. */
   deadline = Number.POSITIVE_INFINITY;
+  /** Told when a host call moves the deadline (a send waiting for approval), for the watchdog. */
+  onDeadline: (deadline: number) => void = () => {};
 
   constructor(store: Store, bridge: () => Bridge | null = () => null) {
     this.store = store;
@@ -247,7 +285,7 @@ export class HostApi {
       case 'collabHealth':
         return this.bridged((b) => b.collaboratorHealth());
       case 'run': {
-        const r = this.store.run(Number(args[0]));
+        const r = this.store.run(int(args[0], 'runId', -1));
         if (!r) throw new ApiError('NOT_FOUND', `no run ${String(args[0])} in this project's store`);
         return r;
       }
@@ -298,7 +336,10 @@ export class HostApi {
     const [p, which] = where.split('.') as [Part, 'headers' | 'body'];
     const m = p === 'req' ? item.req : item.resp;
     if (!m) return { text: '', bytes: 0 };
-    if (which === 'headers') return { text: m.head.toString('latin1'), bytes: m.head.length };
+    if (which === 'headers') {
+      const h = m.head; // one database read
+      return { text: h.toString('latin1'), bytes: h.length };
+    }
     let b = m.body;
     if (b === null) {
       if (!deep) return null;
@@ -312,7 +353,7 @@ export class HostApi {
   private candidates(f: unknown): { cf: CompiledFilter; items: StoredItem[] } {
     const cf = compileFilter(f);
     let items = this.store.all().filter((i) => cf.test(i));
-    const afterId = (f as Filter | undefined)?.afterId;
+    const afterId = optStr((f as Filter | null | undefined)?.afterId, 'afterId');
     if (afterId !== undefined) {
       const anchor = this.store.get(afterId);
       if (!anchor) throw new ApiError('NOT_FOUND', `afterId ${afterId} is not in the history`);
@@ -372,7 +413,7 @@ export class HostApi {
   }
 
   query(f: unknown, o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions) {
-    const limit = Math.max(1, Math.min(1000, o?.limit ?? 50));
+    const limit = Math.max(1, Math.min(1000, int(o?.limit, 'limit', 50)));
     const { matched, cov } = this.scan(f, o?.deep === true);
     const ordered = o?.order === 'desc' ? [...matched].reverse() : matched;
     const page = ordered.slice(0, limit);
@@ -389,15 +430,16 @@ export class HostApi {
     if (typeof id !== 'string') throw new ApiError('BAD_ARGUMENT', 'get(id): id must be a string such as "p:12"');
     const item = this.store.get(id) ?? this.fetchEvidence(id);
     if (!item) throw new ApiError('NOT_FOUND', `no item ${id}`);
-    const msg = (m: Message, p: Part) => ({ line: m.line, headers: m.headers, body: this.bodyOf(item, p, m, o?.body) });
+    const msg = (m: Message, p: Part) => ({ ...headInfo(m.head), body: this.bodyOf(item, p, m, o?.body) });
     return { ...meta(item), notes: item.notes, req: msg(item.req, 'req'), resp: item.resp ? msg(item.resp, 'resp') : null };
   }
 
   private bodyOf(item: StoredItem, p: Part, m: Message, slice?: { offset?: number; length?: number }): Body {
-    if (m.body !== null) return body(m.body, slice);
+    const b = m.body;
+    if (b !== null) return body(b, slice);
     const len = m.len - m.bodyOffset;
-    const offset = Math.max(0, Math.min(len, slice?.offset ?? 0));
-    const length = Math.max(0, Math.min(len - offset, DEFERRED_SLICE_MAX, slice?.length ?? DEFERRED_SLICE_DEFAULT));
+    const offset = Math.max(0, Math.min(len, int(slice?.offset, 'body.offset', 0)));
+    const length = Math.max(0, Math.min(len - offset, DEFERRED_SLICE_MAX, int(slice?.length, 'body.length', DEFERRED_SLICE_DEFAULT)));
     const bytes = length === 0 ? Buffer.alloc(0) : this.raw(item.id, p, m.bodyOffset + offset, length);
     return { ...decode(bytes), len, sha256: null, slice: { offset, length: bytes.length }, deferred: true };
   }
@@ -405,8 +447,8 @@ export class HostApi {
   grep(f: unknown, re: unknown, o: { in: Where[]; flags?: string; context?: number; max?: number } & ScanOptions) {
     const where = checkWhere(o?.in, 'grep options');
     const rx = compile(re, o?.flags, 'g');
-    const ctx = Math.max(0, Math.min(400, o?.context ?? 60));
-    const max = Math.max(1, Math.min(500, o?.max ?? 50));
+    const ctx = Math.max(0, Math.min(400, int(o?.context, 'context', 60)));
+    const max = Math.max(1, Math.min(500, int(o?.max, 'max', 50)));
     const deep = o?.deep === true;
     const { matched, cov } = this.scan(f, deep);
     const hits: { id: string; in: Where; offset: number; snippet: Body }[] = [];
@@ -508,7 +550,8 @@ export class HostApi {
   /** The exact bytes of an item's request (deferred bodies included), for editing and re-sending. */
   private requestBytes(item: StoredItem): Buffer {
     const m = item.req;
-    if (m.body !== null) return Buffer.concat([m.head, m.body]);
+    const b = m.body;
+    if (b !== null) return Buffer.concat([m.head, b]);
     return Buffer.concat([m.head, this.raw(item.id, 'req', m.bodyOffset, m.len - m.bodyOffset)]);
   }
 
@@ -547,12 +590,15 @@ export class HostApi {
   send(arg: unknown) {
     const input = this.sendInput(arg);
     const started = Date.now();
+    // The bridge may wait up to 120 s for a human, plus transfer time: tell the watchdog first.
+    this.onDeadline(Math.max(this.deadline, started + SEND_MAX_WAIT_MS));
     try {
       const w = this.bridged((b) => b.send(input));
       return this.get(this.store.put(w).id);
     } finally {
       // Time spent waiting for a human in Burp does not count against the script's budget.
       this.deadline += Date.now() - started;
+      this.onDeadline(this.deadline);
     }
   }
 
@@ -567,9 +613,10 @@ export class HostApi {
   }
 
   issues(f: unknown) {
-    const flt = (f ?? {}) as { severity?: string[]; confidence?: string[]; host?: string; name?: string };
+    const raw = plainObject(f, 'issue filter');
     const known = new Set(['severity', 'confidence', 'host', 'name']);
-    for (const k of Object.keys(flt)) if (!known.has(k)) throw new ApiError('BAD_FILTER', `unknown issue filter key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
+    for (const k of Object.keys(raw)) if (!known.has(k)) throw new ApiError('BAD_FILTER', `unknown issue filter key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
+    const flt = { severity: optStrArr(raw.severity, 'severity'), confidence: optStrArr(raw.confidence, 'confidence'), host: optStr(raw.host, 'host'), name: optStr(raw.name, 'name') };
     const nameRe = flt.name === undefined ? undefined : compile(flt.name, 'i');
     const all = this.store.putIssues(this.bridged((b) => b.issues()));
     return all
@@ -596,23 +643,26 @@ export class HostApi {
 
   private wsPayload(m: WsItem, slice?: { offset?: number; length?: number }): Body {
     if (m.payload !== null) return body(m.payload, slice ?? { offset: 0, length: Math.min(m.len, DEFERRED_SLICE_DEFAULT) });
-    const offset = Math.max(0, Math.min(m.len, slice?.offset ?? 0));
-    const length = Math.max(0, Math.min(m.len - offset, DEFERRED_SLICE_MAX, slice?.length ?? DEFERRED_SLICE_DEFAULT));
+    const offset = Math.max(0, Math.min(m.len, int(slice?.offset, 'offset', 0)));
+    const length = Math.max(0, Math.min(m.len - offset, DEFERRED_SLICE_MAX, int(slice?.length, 'length', DEFERRED_SLICE_DEFAULT)));
     const bytes = length === 0 ? Buffer.alloc(0) : this.bridged((b) => b.wsRaw(m.id, offset, length));
     return { ...decode(bytes), len: m.len, sha256: null, slice: { offset, length: bytes.length }, deferred: true };
   }
 
   ws(f: unknown, o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions) {
-    const flt = (f ?? {}) as { host?: string; hostSuffix?: string; direction?: string; wsId?: number; path?: string; since?: string; until?: string; match?: { re: string; flags?: string } };
+    const raw = plainObject(f, 'ws filter');
     const known = new Set(['host', 'hostSuffix', 'direction', 'wsId', 'path', 'since', 'until', 'match']);
-    for (const k of Object.keys(flt)) if (!known.has(k)) throw new ApiError('BAD_FILTER', `unknown ws filter key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
-    const host = flt.host?.toLowerCase();
-    const suffix = flt.hostSuffix?.toLowerCase().replace(/^\./, '');
-    const pathRe = flt.path === undefined ? undefined : compile(flt.path, undefined);
-    const re = flt.match === undefined ? undefined : compile(flt.match.re, flt.match.flags);
-    const since = flt.since === undefined ? undefined : Date.parse(flt.since);
-    const until = flt.until === undefined ? undefined : Date.parse(flt.until);
-    const limit = Math.max(1, Math.min(1000, o?.limit ?? 100));
+    for (const k of Object.keys(raw)) if (!known.has(k)) throw new ApiError('BAD_FILTER', `unknown ws filter key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
+    const host = optStr(raw.host, 'host')?.toLowerCase();
+    const suffix = optStr(raw.hostSuffix, 'hostSuffix')?.toLowerCase().replace(/^\./, '');
+    const pathSrc = optStr(raw.path, 'path');
+    const pathRe = pathSrc === undefined ? undefined : compile(pathSrc, undefined);
+    const matchObj = raw.match === undefined || raw.match === null ? undefined : plainObject(raw.match, 'match');
+    const re = matchObj === undefined ? undefined : compile(matchObj.re, matchObj.flags);
+    const since = optTime(raw.since, 'since');
+    const until = optTime(raw.until, 'until');
+    const flt = { direction: optStr(raw.direction, 'direction'), wsId: raw.wsId === undefined || raw.wsId === null ? undefined : int(raw.wsId, 'wsId', 0) };
+    const limit = Math.max(1, Math.min(1000, int(o?.limit, 'limit', 100)));
     const cov = newCoverage();
     const matched: WsItem[] = [];
     for (const m of this.store.wsMessages()) {
