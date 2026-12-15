@@ -14,6 +14,9 @@ claude mcp add bwrp -- bwrp-mcp
 Tools: `burp_api` (the `burp.*` API as TypeScript declarations), `execute` (run a script in
 a QuickJS sandbox), `read_output` (read past the 12 KB reply ceiling).
 
+The core usage rules arrive in the server's `instructions` at initialize. A longer skill with
+recipes is `skills/bwrp-mcp/SKILL.md` in the repository.
+
 Route the agent's browser or HTTP client through a Burp proxy listener listed under
 Settings > Extensions > Bwrp MCP: Burp labels that traffic in Proxy history, nothing is added to
 the requests, and `{ agent: true | false }` filters by it.

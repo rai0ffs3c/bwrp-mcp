@@ -31,6 +31,7 @@ and tests without Burp.
 | `server/src/output.ts` | 12 KB output ceiling with overflow handles |
 | `server/src/runtime.ts`, `worker.ts`, `isolated.ts` | Execution runtime, its worker thread, and the watchdog around it |
 | `server/bench/bench.ts` | Large-project benchmark (`npm run bench -- 100000`) |
+| `skills/bwrp-mcp/SKILL.md` | Skill: how an agent should use Bwrp MCP, with tested recipes |
 | `server/demo/compare.ts` | Side-by-side demo against a port of PortSwigger's serialiser |
 | `server/demo/live-check.ts` | End-to-end check against a running Burp (aggregates only) |
 | `server/demo/actions-check.ts` | M3 check: issues, WebSocket, Collaborator, refused send; `--send <id>` replays with approval |
@@ -123,6 +124,17 @@ submission.
 | `BWRP_BRIDGE_URL`, `BWRP_BRIDGE_TOKEN` | Use an explicit bridge |
 | `BWRP_FIXTURE` | Serve a recorded fixture instead of Burp (in-memory store) |
 | `BWRP_HOME` | Where evidence databases live (default `~/.bwrp`) |
+
+### Agent guidance
+
+The MCP server sends about ten core rules in its `instructions` field at initialize, so any
+MCP client hands them to the agent with nothing to install; `burp_api` returns the full API.
+For agents that load skills, `skills/bwrp-mcp/SKILL.md` adds the workflow and tested recipes
+(a test runs each one against the fixture). Install it for Claude Code with:
+
+```bash
+mkdir -p ~/.claude/skills && cp -r skills/bwrp-mcp ~/.claude/skills/
+```
 
 ## Design
 
