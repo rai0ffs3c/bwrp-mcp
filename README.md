@@ -4,12 +4,15 @@ A Code Mode MCP server for Burp Suite. The agent writes a short script that runs
 the Burp history; only what the script prints comes back into the context. History is
 never truncated at the source, and absence claims come with coverage numbers.
 
-Status: **M2**, verified against Burp Suite Professional 2026.12.2. The Burp bridge
+Status: **M3** (actions: send with scope check and approval, Repeater, Scanner issues,
+WebSocket, Collaborator). M2 was verified against Burp Suite Professional 2026.12.2. The Burp bridge
 extension (Kotlin) serves byte-exact proxy history and records Repeater/Intruder/Scanner
 traffic; messages over 1 MiB are deferred (head + true length; body read by range). The
 MCP server mirrors it into a SQLite evidence store per Burp project
 (`~/.bwrp/projects/<key>/evidence.db`), runs agent scripts in a sandbox, and logs every
-run so findings can cite a `run_id`. A synthetic fixture (`fixtures/history.ndjson`) still drives the demo
+run so findings can cite a `run_id`. Agent requests leave Burp only through `burp.send`:
+the target must be in Burp's target scope, and a human approves each request (or a host
+for the session) in a Burp dialog. A synthetic fixture (`fixtures/history.ndjson`) still drives the demo
 and tests without Burp.
 
 ## Layout
@@ -26,6 +29,7 @@ and tests without Burp.
 | `server/src/output.ts` | 12 KB output ceiling with overflow handles |
 | `server/demo/compare.ts` | Side-by-side demo against a port of PortSwigger's serialiser |
 | `server/demo/live-check.ts` | End-to-end check against a running Burp (aggregates only) |
+| `server/demo/actions-check.ts` | M3 check: issues, WebSocket, Collaborator, refused send; `--send <id>` replays with approval |
 | `fixtures/generate.ts` | Builds the synthetic history |
 
 ## Run
@@ -52,6 +56,10 @@ cd server && npm install
 
 ```bash
 npm test
+```
+
+```bash
+npm run typecheck
 ```
 
 ```bash

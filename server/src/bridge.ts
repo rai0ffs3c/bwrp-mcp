@@ -61,12 +61,94 @@ export interface BridgeMeta {
   logDropped: number;
 }
 
+/** A request for Burp to send (or open in Repeater), byte-exact. */
+export interface SendInput {
+  raw: Buffer;
+  host: string;
+  port: number;
+  secure: boolean;
+  /** undefined = Burp negotiates; true = HTTP/2; false = HTTP/1.1 */
+  http2?: boolean;
+}
+
+export interface IssueWire {
+  key: string;
+  name: string;
+  severity: string;
+  confidence: string;
+  base_url: string;
+  host: string | null;
+  port: number | null;
+  secure: boolean;
+  detail: string | null;
+  remediation: string | null;
+  background: string | null;
+  type_index: number;
+  evidence: { id: string; req_len: number | null; resp_len: number | null }[];
+  collaborator_interactions: number;
+}
+
+export interface WsWire {
+  id: string; // "w:<burp id>"
+  cursor: number;
+  time: string;
+  ws_id: number;
+  direction: 'client_to_server' | 'server_to_client';
+  host: string;
+  port: number;
+  secure: boolean;
+  path: string;
+  listener_port: number;
+  edited: boolean;
+  payload_len: number;
+  payload_deferred: boolean;
+  payload_b64: string | null;
+}
+
+export interface InteractionWire {
+  id: string; // the payload's interaction id
+  type: string;
+  time: string;
+  client_ip: string;
+  client_port: number;
+  custom_data: string | null;
+  dns: { query_type: string; query_b64: string } | null;
+  http: { protocol: string; request_b64: string | null; response_b64: string | null } | null;
+  smtp: { protocol: string; conversation: string } | null;
+}
+
+export interface CollaboratorPayload {
+  payload: string;
+  id: string;
+  server: string;
+  custom_data: string | null;
+}
+
+export interface CollaboratorHealth {
+  server: string;
+  polling_host: string | null;
+  /** null when it cannot be checked (literal-IP server). */
+  polling_resolves: boolean | null;
+  detail: string | null;
+}
+
 export interface Bridge {
   meta(): Promise<BridgeMeta>;
   history(stream: Stream, after: number, limit: number): Promise<WireItem[]>;
   item(id: string): Promise<WireItem | null>;
-  /** Raw bytes [offset, offset+length) of one message. Synchronous: called from sandbox host functions. */
+  ws(after: number, limit: number): Promise<WsWire[]>;
+  // Synchronous calls below run inside sandbox host functions.
+  /** Raw bytes [offset, offset+length) of one message. */
   raw(id: string, part: Part, offset: number, length: number): Buffer;
+  itemSync(id: string): WireItem | null;
+  wsRaw(id: string, offset: number, length: number): Buffer;
+  /** Sends through Burp's scope check and approval dialog; may block until a human answers. */
+  send(req: SendInput): WireItem;
+  repeater(req: SendInput, name: string): void;
+  issues(): IssueWire[];
+  collaboratorPayload(customData?: string): CollaboratorPayload;
+  collaboratorInteractions(payloadId?: string): InteractionWire[];
+  collaboratorHealth(): CollaboratorHealth;
 }
 
 export class BridgeError extends Error {
@@ -161,6 +243,47 @@ export class FixtureBridge implements Bridge {
     if (b64 === null) throw new BridgeError('NOT_FOUND', `no ${part} for ${id}`);
     return Buffer.from(b64, 'base64').subarray(offset, offset + length);
   }
+
+  itemSync(id: string): WireItem | null {
+    const l = this.lines.find((i) => i.id === id);
+    return l ? this.wire(l) : null;
+  }
+
+  async ws(): Promise<WsWire[]> {
+    return [];
+  }
+
+  wsRaw(id: string): Buffer {
+    throw new BridgeError('NOT_FOUND', `no ws message ${id} in the fixture`);
+  }
+
+  private readOnly(): never {
+    throw new BridgeError('NOT_AVAILABLE', 'the fixture bridge is read-only: connect Burp to send, use Repeater or Collaborator');
+  }
+
+  send(): WireItem {
+    return this.readOnly();
+  }
+
+  repeater(): void {
+    this.readOnly();
+  }
+
+  issues(): IssueWire[] {
+    return [];
+  }
+
+  collaboratorPayload(): CollaboratorPayload {
+    return this.readOnly();
+  }
+
+  collaboratorInteractions(): InteractionWire[] {
+    return this.readOnly();
+  }
+
+  collaboratorHealth(): CollaboratorHealth {
+    return this.readOnly();
+  }
 }
 
 interface Connection {
@@ -248,22 +371,96 @@ export class HttpBridge implements Bridge {
     return body === null ? null : (JSON.parse(body) as WireItem);
   }
 
-  raw(id: string, part: Part, offset: number, length: number): Buffer {
+  /** Synchronous request; non-2xx replies become a BridgeError carrying the bridge's own code. */
+  private call(method: 'GET' | 'POST', path: string, body?: Buffer, timeoutMs = this.timeoutMs): Buffer | null {
     const c = this.connection();
-    const url = `${c.url}/v1/items/${encodeURIComponent(id)}/raw?part=${part}&offset=${offset}&length=${length}`;
     let res;
     try {
-      res = this.sync.get(url, { Authorization: `Bearer ${c.token}` }, this.timeoutMs);
+      res = this.sync.request(method, c.url + path, { Authorization: `Bearer ${c.token}` }, body, timeoutMs);
     } catch (e) {
       this.conn = null;
       throw new BridgeError('BRIDGE_DOWN', (e as Error).message);
     }
-    if (res.status === 404) throw new BridgeError('NOT_FOUND', `${id} ${part} is no longer in Burp`);
     if (res.status === 401) {
       this.conn = null;
       throw new BridgeError('BRIDGE_AUTH', 'bridge rejected the token (stale bridge.json?)');
     }
-    if (res.status !== 200) throw new BridgeError('BRIDGE_ERROR', `raw ${id} -> HTTP ${res.status}`);
+    if (res.status === 404 && method === 'GET' && /^\/v1\/(items|ws)\//.test(path)) return null;
+    if (res.status < 200 || res.status > 299) {
+      let code = 'BRIDGE_ERROR';
+      let message = `${method} ${path.split('?')[0]} -> HTTP ${res.status}`;
+      try {
+        const j = JSON.parse(res.body.toString('utf8')) as { code?: string; message?: string };
+        if (j.code) code = j.code;
+        if (j.message) message = j.message;
+      } catch {
+        /* not JSON */
+      }
+      throw new BridgeError(code, message);
+    }
     return res.body;
+  }
+
+  private ndjson<T>(body: Buffer | null): T[] {
+    return (body ?? Buffer.alloc(0))
+      .toString('utf8')
+      .split('\n')
+      .filter((l) => l !== '')
+      .map((l) => JSON.parse(l) as T);
+  }
+
+  raw(id: string, part: Part, offset: number, length: number): Buffer {
+    const b = this.call('GET', `/v1/items/${encodeURIComponent(id)}/raw?part=${part}&offset=${offset}&length=${length}`);
+    if (b === null) throw new BridgeError('NOT_FOUND', `${id} ${part} is no longer in Burp`);
+    return b;
+  }
+
+  itemSync(id: string): WireItem | null {
+    const b = this.call('GET', `/v1/items/${encodeURIComponent(id)}?inline_max=${this.inlineMax}`);
+    return b === null ? null : (JSON.parse(b.toString('utf8')) as WireItem);
+  }
+
+  async ws(after: number, limit: number): Promise<WsWire[]> {
+    return this.ndjson<WsWire>(Buffer.from((await this.get(`/v1/ws?after=${after}&limit=${limit}&inline_max=${this.inlineMax}`))!, 'utf8'));
+  }
+
+  wsRaw(id: string, offset: number, length: number): Buffer {
+    const n = id.replace(/^w:/, '');
+    const b = this.call('GET', `/v1/ws/${encodeURIComponent(n)}/raw?offset=${offset}&length=${length}`);
+    if (b === null) throw new BridgeError('NOT_FOUND', `ws message ${id} is no longer in Burp`);
+    return b;
+  }
+
+  private target(req: SendInput): string {
+    const mode = req.http2 === undefined ? 'auto' : req.http2 ? 'h2' : 'h1';
+    return `host=${encodeURIComponent(req.host)}&port=${req.port}&secure=${req.secure}&mode=${mode}`;
+  }
+
+  send(req: SendInput): WireItem {
+    // Long timeout: the bridge waits for a human to approve in Burp (dialog times out at 120 s).
+    const b = this.call('POST', `/v1/send?${this.target(req)}&inline_max=${this.inlineMax}`, req.raw, 180_000);
+    return JSON.parse(b!.toString('utf8')) as WireItem;
+  }
+
+  repeater(req: SendInput, name: string): void {
+    this.call('POST', `/v1/repeater?${this.target(req)}&name=${encodeURIComponent(name)}`, req.raw);
+  }
+
+  issues(): IssueWire[] {
+    return this.ndjson<IssueWire>(this.call('GET', '/v1/issues'));
+  }
+
+  collaboratorPayload(customData?: string): CollaboratorPayload {
+    const q = customData ? `?custom_data=${encodeURIComponent(customData)}` : '';
+    return JSON.parse(this.call('POST', `/v1/collaborator/payload${q}`)!.toString('utf8')) as CollaboratorPayload;
+  }
+
+  collaboratorInteractions(payloadId?: string): InteractionWire[] {
+    const q = payloadId ? `?payload_id=${encodeURIComponent(payloadId)}` : '';
+    return this.ndjson<InteractionWire>(this.call('GET', `/v1/collaborator/interactions${q}`));
+  }
+
+  collaboratorHealth(): CollaboratorHealth {
+    return JSON.parse(this.call('GET', '/v1/collaborator/health')!.toString('utf8')) as CollaboratorHealth;
   }
 }

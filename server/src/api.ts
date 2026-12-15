@@ -5,8 +5,8 @@
 //   - every scan reports coverage, and absence is only claimed with skipped === 0;
 //   - bad input throws an ApiError with a code, never an empty result.
 
-import type { Bridge, Part } from './bridge.ts';
-import type { Message, StoredItem, Store } from './store.ts';
+import type { Bridge, InteractionWire, Part, SendInput } from './bridge.ts';
+import type { Message, StoredItem, Store, WsItem } from './store.ts';
 import { sha256 } from './store.ts';
 
 /** Deferred bodies above this size are never pulled for a deep scan; they stay "skipped". */
@@ -120,7 +120,7 @@ function compileFilter(f: unknown): CompiledFilter {
   return {
     match,
     test(item) {
-      if (sources && !sources.includes(item.source)) return false;
+      if (sources ? !sources.includes(item.source) : item.source === 'issue') return false; // Scanner evidence only on request
       if (host !== undefined && item.host !== host) return false;
       if (suffix !== undefined && item.host !== suffix && !item.host.endsWith('.' + suffix)) return false;
       if (methods && !methods.includes(item.method)) return false;
@@ -225,6 +225,27 @@ export class HostApi {
         return decodeURIComponent(String(args[0]).replace(/\+/g, ' '));
       case 'jwtDecode':
         return this.jwt(String(args[0]));
+      case 'send':
+        return this.send(args[0]);
+      case 'repeater':
+        return this.repeater(args[0]);
+      case 'rawRequest':
+        return this.rawRequest(args[0]);
+      case 'issues':
+        return this.issues(args[0]);
+      case 'ws':
+        return this.ws(args[0], opt<{ limit?: number; order?: 'asc' | 'desc' } & ScanOptions>(args[1]));
+      case 'wsGet':
+        return this.wsGet(args[0], opt<{ offset?: number; length?: number }>(args[1]));
+      case 'collabPayload': {
+        const data = args[0] === null || args[0] === undefined || args[0] === '' ? undefined : String(args[0]);
+        if (data !== undefined && !/^[A-Za-z0-9]{1,16}$/.test(data)) throw new ApiError('BAD_ARGUMENT', 'Collaborator custom data must be 1-16 letters or digits');
+        return this.bridged((b) => b.collaboratorPayload(data));
+      }
+      case 'collabInteractions':
+        return this.interactions(args[0]);
+      case 'collabHealth':
+        return this.bridged((b) => b.collaboratorHealth());
       case 'run': {
         const r = this.store.run(Number(args[0]));
         if (!r) throw new ApiError('NOT_FOUND', `no run ${String(args[0])} in this project's store`);
@@ -366,7 +387,7 @@ export class HostApi {
 
   get(id: unknown, o?: { body?: { offset?: number; length?: number } }) {
     if (typeof id !== 'string') throw new ApiError('BAD_ARGUMENT', 'get(id): id must be a string such as "p:12"');
-    const item = this.store.get(id);
+    const item = this.store.get(id) ?? this.fetchEvidence(id);
     if (!item) throw new ApiError('NOT_FOUND', `no item ${id}`);
     const msg = (m: Message, p: Part) => ({ line: m.line, headers: m.headers, body: this.bodyOf(item, p, m, o?.body) });
     return { ...meta(item), notes: item.notes, req: msg(item.req, 'req'), resp: item.resp ? msg(item.resp, 'resp') : null };
@@ -458,6 +479,212 @@ export class HostApi {
     // Absence is only claimed when every candidate was read in full.
     const absent = hitCount > 0 ? false : cov.skipped > 0 ? null : true;
     return { absent, hitCount, firstHits, ...cov };
+  }
+
+  private requireBridge(): Bridge {
+    const b = this.bridge();
+    if (!b) throw new ApiError('BRIDGE_DOWN', 'no bridge: is Burp running with the bwrp bridge extension loaded?');
+    return b;
+  }
+
+  /** Runs a bridge call, turning bridge errors into API errors with the same code. */
+  private bridged<T>(fn: (b: Bridge) => T): T {
+    const b = this.requireBridge();
+    try {
+      return fn(b);
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      throw new ApiError((e as { code?: string }).code ?? 'BRIDGE_ERROR', (e as Error).message);
+    }
+  }
+
+  /** Scanner evidence ("i:<issue>.<n>") is fetched from Burp the first time it is read. */
+  private fetchEvidence(id: string): StoredItem | undefined {
+    if (!id.startsWith('i:')) return undefined;
+    const w = this.bridged((b) => b.itemSync(id));
+    return w ? this.store.put(w) : undefined;
+  }
+
+  /** The exact bytes of an item's request (deferred bodies included), for editing and re-sending. */
+  private requestBytes(item: StoredItem): Buffer {
+    const m = item.req;
+    if (m.body !== null) return Buffer.concat([m.head, m.body]);
+    return Buffer.concat([m.head, this.raw(item.id, 'req', m.bodyOffset, m.len - m.bodyOffset)]);
+  }
+
+  rawRequest(id: unknown) {
+    if (typeof id !== 'string') throw new ApiError('BAD_ARGUMENT', 'rawRequest(id): id must be a string');
+    const item = this.store.get(id) ?? this.fetchEvidence(id);
+    if (!item) throw new ApiError('NOT_FOUND', `no item ${id}`);
+    const bytes = this.requestBytes(item);
+    if (bytes.length > DEFERRED_SLICE_MAX) throw new ApiError('TOO_LARGE', `request is ${bytes.length} bytes; send it with { from: '${id}' } instead of editing it as text`);
+    return { ...decode(bytes), len: bytes.length, sha256: sha256(bytes) };
+  }
+
+  private sendInput(arg: unknown): SendInput {
+    if (!arg || typeof arg !== 'object') throw new ApiError('BAD_ARGUMENT', 'expected { raw | rawB64 | from, host?, port?, secure?, http2? }');
+    const a = arg as { raw?: unknown; rawB64?: unknown; from?: unknown; host?: unknown; port?: unknown; secure?: unknown; http2?: unknown };
+    const known = new Set(['raw', 'rawB64', 'from', 'host', 'port', 'secure', 'http2']);
+    for (const k of Object.keys(a)) if (!known.has(k)) throw new ApiError('BAD_ARGUMENT', `unknown key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
+    let base: StoredItem | undefined;
+    if (a.from !== undefined) {
+      base = this.store.get(String(a.from)) ?? this.fetchEvidence(String(a.from));
+      if (!base) throw new ApiError('NOT_FOUND', `no item ${String(a.from)}`);
+    }
+    let raw: Buffer;
+    if (typeof a.raw === 'string') raw = Buffer.from(a.raw, 'utf8');
+    else if (typeof a.rawB64 === 'string') raw = Buffer.from(a.rawB64, 'base64');
+    else if (base) raw = this.requestBytes(base);
+    else throw new ApiError('BAD_ARGUMENT', 'give raw (text), rawB64, or from (an item id to replay)');
+    const secure = typeof a.secure === 'boolean' ? a.secure : (base?.secure ?? true);
+    const host = typeof a.host === 'string' ? a.host : base?.host;
+    const port = typeof a.port === 'number' ? a.port : (base?.port ?? (secure ? 443 : 80));
+    if (!host) throw new ApiError('BAD_ARGUMENT', 'host is required (or from: an item id)');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ApiError('BAD_ARGUMENT', 'port must be 1-65535');
+    return { raw, host, port, secure, http2: typeof a.http2 === 'boolean' ? a.http2 : undefined };
+  }
+
+  send(arg: unknown) {
+    const input = this.sendInput(arg);
+    const started = Date.now();
+    try {
+      const w = this.bridged((b) => b.send(input));
+      return this.get(this.store.put(w).id);
+    } finally {
+      // Time spent waiting for a human in Burp does not count against the script's budget.
+      this.deadline += Date.now() - started;
+    }
+  }
+
+  repeater(arg: unknown) {
+    const a = (arg ?? {}) as { name?: unknown };
+    const name = typeof a.name === 'string' && a.name !== '' ? a.name : 'bwrp';
+    const rest = { ...(arg as object) } as Record<string, unknown>;
+    delete rest.name;
+    const input = this.sendInput(rest);
+    this.bridged((b) => b.repeater(input, name));
+    return { ok: true, name };
+  }
+
+  issues(f: unknown) {
+    const flt = (f ?? {}) as { severity?: string[]; confidence?: string[]; host?: string; name?: string };
+    const known = new Set(['severity', 'confidence', 'host', 'name']);
+    for (const k of Object.keys(flt)) if (!known.has(k)) throw new ApiError('BAD_FILTER', `unknown issue filter key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
+    const nameRe = flt.name === undefined ? undefined : compile(flt.name, 'i');
+    const all = this.store.putIssues(this.bridged((b) => b.issues()));
+    return all
+      .filter((i) => !flt.severity || flt.severity.map((x) => x.toLowerCase()).includes(i.severity))
+      .filter((i) => !flt.confidence || flt.confidence.map((x) => x.toLowerCase()).includes(i.confidence))
+      .filter((i) => flt.host === undefined || i.host?.toLowerCase() === flt.host.toLowerCase())
+      .filter((i) => !nameRe || nameRe.test(i.name))
+      .map((i) => ({
+        key: i.key,
+        name: i.name,
+        severity: i.severity,
+        confidence: i.confidence,
+        baseUrl: i.base_url,
+        host: i.host,
+        firstSeen: i.first_seen,
+        detail: i.detail,
+        remediation: i.remediation,
+        background: i.background,
+        typeIndex: i.type_index,
+        evidence: i.evidence.map((e) => e.id),
+        collaboratorInteractions: i.collaborator_interactions,
+      }));
+  }
+
+  private wsPayload(m: WsItem, slice?: { offset?: number; length?: number }): Body {
+    if (m.payload !== null) return body(m.payload, slice ?? { offset: 0, length: Math.min(m.len, DEFERRED_SLICE_DEFAULT) });
+    const offset = Math.max(0, Math.min(m.len, slice?.offset ?? 0));
+    const length = Math.max(0, Math.min(m.len - offset, DEFERRED_SLICE_MAX, slice?.length ?? DEFERRED_SLICE_DEFAULT));
+    const bytes = length === 0 ? Buffer.alloc(0) : this.bridged((b) => b.wsRaw(m.id, offset, length));
+    return { ...decode(bytes), len: m.len, sha256: null, slice: { offset, length: bytes.length }, deferred: true };
+  }
+
+  ws(f: unknown, o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions) {
+    const flt = (f ?? {}) as { host?: string; hostSuffix?: string; direction?: string; wsId?: number; path?: string; since?: string; until?: string; match?: { re: string; flags?: string } };
+    const known = new Set(['host', 'hostSuffix', 'direction', 'wsId', 'path', 'since', 'until', 'match']);
+    for (const k of Object.keys(flt)) if (!known.has(k)) throw new ApiError('BAD_FILTER', `unknown ws filter key ${JSON.stringify(k)}; allowed: ${[...known].join(', ')}`);
+    const host = flt.host?.toLowerCase();
+    const suffix = flt.hostSuffix?.toLowerCase().replace(/^\./, '');
+    const pathRe = flt.path === undefined ? undefined : compile(flt.path, undefined);
+    const re = flt.match === undefined ? undefined : compile(flt.match.re, flt.match.flags);
+    const since = flt.since === undefined ? undefined : Date.parse(flt.since);
+    const until = flt.until === undefined ? undefined : Date.parse(flt.until);
+    const limit = Math.max(1, Math.min(1000, o?.limit ?? 100));
+    const cov = newCoverage();
+    const matched: WsItem[] = [];
+    for (const m of this.store.wsMessages()) {
+      if (host !== undefined && m.host !== host) continue;
+      if (suffix !== undefined && m.host !== suffix && !m.host.endsWith('.' + suffix)) continue;
+      if (flt.direction !== undefined && m.direction !== flt.direction) continue;
+      if (flt.wsId !== undefined && m.wsId !== flt.wsId) continue;
+      if (pathRe && !pathRe.test(m.path.split('?')[0])) continue;
+      if (since !== undefined && m.timeMs < since) continue;
+      if (until !== undefined && m.timeMs > until) continue;
+      if (re) {
+        let p = m.payload;
+        if (p === null && o?.deep === true && m.len <= DEEP_MAX_BYTES) p = this.bridged((b) => b.wsRaw(m.id, 0, m.len));
+        if (p === null) {
+          skip(cov, m.id);
+          continue;
+        }
+        cov.scannedBytes += p.length;
+        if (!re.test(p.toString('utf8'))) {
+          cov.scannedItems++;
+          continue;
+        }
+      }
+      cov.scannedItems++;
+      matched.push(m);
+    }
+    const ordered = o?.order === 'desc' ? [...matched].reverse() : matched;
+    const page = ordered.slice(0, limit);
+    return {
+      messages: page.map((m) => ({ id: m.id, time: m.time, wsId: m.wsId, direction: m.direction, host: m.host, port: m.port, secure: m.secure, path: m.path, edited: m.edited, len: m.len, deferred: m.deferred, payload: this.wsPayload(m) })),
+      total: matched.length,
+      returned: page.length,
+      cursor: page.length < ordered.length ? page[page.length - 1].id : null,
+      ...cov,
+    };
+  }
+
+  wsGet(id: unknown, slice?: { offset?: number; length?: number }) {
+    const m = this.store.wsMessages().find((x) => x.id === id);
+    if (!m) throw new ApiError('NOT_FOUND', `no ws message ${String(id)}`);
+    return { id: m.id, time: m.time, wsId: m.wsId, direction: m.direction, host: m.host, path: m.path, len: m.len, deferred: m.deferred, payload: this.wsPayload(m, slice) };
+  }
+
+  interactions(payloadId: unknown) {
+    const id = payloadId === null || payloadId === undefined ? undefined : String(payloadId);
+    const fresh = this.bridged((b) => b.collaboratorInteractions(id));
+    const all = this.store.putInteractions(fresh);
+    const view = (i: InteractionWire) => ({
+      id: i.id,
+      type: i.type,
+      time: i.time,
+      clientIp: i.client_ip,
+      clientPort: i.client_port,
+      customData: i.custom_data,
+      dns: i.dns && { queryType: i.dns.query_type, query: decode(Buffer.from(i.dns.query_b64, 'base64')) },
+      http: i.http && {
+        protocol: i.http.protocol,
+        request: i.http.request_b64 === null ? null : body(Buffer.from(i.http.request_b64, 'base64')),
+        response: i.http.response_b64 === null ? null : body(Buffer.from(i.http.response_b64, 'base64')),
+      },
+      smtp: i.smtp,
+    });
+    const out = all.filter((i) => id === undefined || i.id === id);
+    if (out.length === 0) {
+      // Burp answers "no interactions" both when there are none and when it cannot poll the
+      // Collaborator server at all. Only the first is evidence, so refuse the ambiguous case.
+      const health = this.bridged((b) => b.collaboratorHealth());
+      if (health.polling_resolves === false) {
+        throw new ApiError('COLLABORATOR_UNREACHABLE', `Burp cannot resolve ${health.polling_host} (${health.detail ?? 'DNS failure'}), so it cannot poll for interactions and an empty result proves nothing. Fix Burp's DNS/network (Settings > Project > Collaborator > Run health check), then poll again; payloads already sent keep their interactions on the server.`);
+      }
+    }
+    return out.map(view);
   }
 
   timeline(f: unknown) {

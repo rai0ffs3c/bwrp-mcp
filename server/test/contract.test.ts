@@ -87,7 +87,7 @@ test('Repeater traffic is visible with its source (B8)', async () => {
 test('bare-LF response heads still parse headers (B6)', () => {
   const m = parseMessage(Buffer.from('HTTP/2 200\ndate: Thu, 10 Dec 2026 14:49:12 GMT\ncontent-type: application/json\n\n{"ok":true}'));
   assert.deepEqual(m.headers[0], ['date', 'Thu, 10 Dec 2026 14:49:12 GMT']);
-  assert.equal(m.body.toString(), '{"ok":true}');
+  assert.equal(m.body!.toString(), '{"ok":true}');
 });
 
 test('bad input throws with a code instead of returning empty data (B1, E1)', async () => {
@@ -96,7 +96,8 @@ test('bad input throws with a code instead of returning empty data (B1, E1)', as
     [`burp.grep({}, '(', { in: ['url'] })`, 'BAD_REGEX'],
     [`burp.get('p:99999')`, 'NOT_FOUND'],
     [`burp.grep({}, 'x', { in: ['body'] })`, 'BAD_FILTER'],
-    [`burp.send({})`, 'NOT_IMPLEMENTED'],
+    [`burp.send({})`, 'BAD_ARGUMENT'],
+    [`burp.send({ from: 'p:23', bogus: 1 })`, 'BAD_ARGUMENT'],
   ] as const) {
     const r = await run(code);
     assert.equal(r.ok, false, code);

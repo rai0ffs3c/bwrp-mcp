@@ -26,6 +26,12 @@ object Json {
             key(name)
             sb.append(value)
         }
+
+        /** A value that is already valid JSON (object, array, or the literal null). */
+        fun raw(name: String, json: String) {
+            key(name)
+            sb.append(json)
+        }
     }
 
     fun obj(build: Obj.() -> Unit): String {

@@ -2,7 +2,7 @@
 // process or require; its only way out is the frozen `burp` object, whose calls are
 // marshalled as JSON to HostApi in Node.
 
-import { getQuickJS, shouldInterruptAfterDeadline } from 'quickjs-emscripten';
+import { getQuickJS } from 'quickjs-emscripten';
 import type { QuickJSContext, QuickJSHandle } from 'quickjs-emscripten';
 import type { HostApi } from './api.ts';
 
@@ -37,7 +37,6 @@ const PRELUDE = String.raw`
     String(h || '').split(';').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i).trim()] = kv.slice(i + 1).trim(); });
     return o;
   };
-  const notYet = (name) => () => { const e = new Error('burp.' + name + ' arrives in M3; the M0 fixture bridge is read-only'); e.name = 'BurpError'; e.code = 'NOT_IMPLEMENTED'; throw e; };
   globalThis.burp = Object.freeze({
     query: (f, o) => call('query', [f, o]),
     get: (id, o) => call('get', [id, o]),
@@ -51,8 +50,17 @@ const PRELUDE = String.raw`
       const n = String(name).toLowerCase();
       return m.headers.filter((h) => h[0].toLowerCase() === n).map((h) => h[1]);
     },
-    send: notYet('send'),
-    repeater: notYet('repeater'),
+    send: (r) => call('send', [r]),
+    repeater: (r) => call('repeater', [r]),
+    rawRequest: (id) => call('rawRequest', [id]),
+    issues: (f) => call('issues', [f]),
+    ws: (f, o) => call('ws', [f, o]),
+    wsGet: (id, o) => call('wsGet', [id, o]),
+    collaborator: Object.freeze({
+      payload: (customData) => call('collabPayload', [customData]),
+      interactions: (payloadId) => call('collabInteractions', [payloadId]),
+      health: () => call('collabHealth', []),
+    }),
     util: Object.freeze({
       b64decode: (s) => call('b64decode', [s]),
       b64encode: (s) => call('b64encode', [s]),
@@ -84,7 +92,8 @@ export async function runScript(code: string, host: HostApi, opts: RunOptions): 
   const rt = QuickJS.newRuntime();
   rt.setMemoryLimit(opts.memoryBytes);
   rt.setMaxStackSize(1024 * 1024);
-  rt.setInterruptHandler(shouldInterruptAfterDeadline(deadline));
+  // Read the deadline on every check: host calls that wait for a human extend it.
+  rt.setInterruptHandler(() => Date.now() > host.deadline);
   const ctx = rt.newContext();
   let stdout = '';
   try {

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { FixtureBridge } from '../src/bridge.ts';
-import type { Bridge, BridgeMeta, Part, Stream, WireItem } from '../src/bridge.ts';
+import type { Bridge, BridgeMeta, Part, SendInput, Stream, WireItem } from '../src/bridge.ts';
 import { createServer } from '../src/main.ts';
 import { Store, projectKey } from '../src/store.ts';
 
@@ -37,6 +37,33 @@ class Spy implements Bridge {
   }
   raw(id: string, part: Part, offset: number, length: number) {
     return this.inner.raw(id, part, offset, length);
+  }
+  ws(after: number, limit: number) {
+    return this.inner.ws(after, limit);
+  }
+  itemSync(id: string) {
+    return this.inner.itemSync(id);
+  }
+  wsRaw(id: string, offset: number, length: number) {
+    return this.inner.wsRaw(id, offset, length);
+  }
+  send(req: SendInput) {
+    return this.inner.send(req);
+  }
+  repeater(req: SendInput, name: string) {
+    return this.inner.repeater(req, name);
+  }
+  issues() {
+    return this.inner.issues();
+  }
+  collaboratorPayload(customData?: string) {
+    return this.inner.collaboratorPayload(customData);
+  }
+  collaboratorInteractions(payloadId?: string) {
+    return this.inner.collaboratorInteractions(payloadId);
+  }
+  collaboratorHealth() {
+    return this.inner.collaboratorHealth();
   }
 }
 

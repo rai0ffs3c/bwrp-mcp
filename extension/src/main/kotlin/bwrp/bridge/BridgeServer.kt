@@ -17,6 +17,16 @@ import java.util.concurrent.Executors
  *   GET /v1/history?stream=proxy|log&after=<cursor>&limit=<n>   NDJSON, one WireItem per line
  *   GET /v1/items/<id>
  *   GET /v1/items/<id>/raw?part=req|resp&offset=<n>&length=<n>      raw bytes of one message
+ *   GET /v1/issues                                                  NDJSON, Scanner issues
+ *   GET /v1/ws?after=<id>&limit=<n>                                 NDJSON, proxy WebSocket messages
+ *   GET /v1/ws/<id>/raw?offset=<n>&length=<n>                       raw payload bytes
+ *   GET /v1/collaborator/interactions?payload_id=<id>               NDJSON
+ *   GET /v1/collaborator/health                                     can Burp resolve the polling host?
+ *   POST /v1/collaborator/payload?custom_data=<s>
+ *   POST /v1/send?host=&port=&secure=&mode=auto|h1|h2               body = raw request bytes
+ *   POST /v1/repeater?host=&port=&secure=&name=                     body = raw request bytes
+ *
+ * /v1/send goes through [SendGate]: target scope, then a human approval in Burp.
  *
  * History and items take `inline_max` (bytes): larger messages are deferred, sent as head +
  * length, and read through /raw. History also takes `max_bytes`, a soft budget per reply.
@@ -29,6 +39,8 @@ class BridgeServer(
     private val source: HistorySource,
     private val token: String,
     port: Int = 0,
+    private val actions: ActionSink? = null,
+    private val gate: SendGate? = null,
     private val log: (String) -> Unit = {},
 ) {
     private val server: HttpServer = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0)
@@ -67,12 +79,38 @@ class BridgeServer(
         if (!MessageDigest.isEqual(auth.toByteArray(UTF_8), "Bearer $token".toByteArray(UTF_8))) {
             return send(ex, 401, Json.error("UNAUTHORIZED", "missing or wrong bearer token"))
         }
-        if (ex.requestMethod != "GET") {
-            return send(ex, 405, Json.error("METHOD", "only GET is supported in api v1"))
-        }
         val path = ex.requestURI.rawPath
         val q = query(ex.requestURI.rawQuery)
+        try {
+            if (ex.requestMethod == "POST") return post(ex, path, q)
+            if (ex.requestMethod != "GET") return send(ex, 405, Json.error("METHOD", "use GET or POST"))
+            get(ex, path, q)
+        } catch (e: ActionError) {
+            send(ex, e.status, Json.error(e.code, e.message ?: e.code))
+        } catch (e: IllegalArgumentException) {
+            // Montoya rejects bad input this way (e.g. Collaborator custom data rules).
+            send(ex, 400, Json.error("BAD_ARGUMENT", e.message ?: e.toString()))
+        }
+    }
+
+    private fun get(ex: HttpExchange, path: String, q: Map<String, String>) {
+        val actions = actions
         when {
+            path == "/v1/issues" && actions != null -> ndjson(ex, actions.issues())
+            path == "/v1/ws" && actions != null -> {
+                val after = q["after"]?.toLongOrNull() ?: 0L
+                val limit = (q["limit"]?.toIntOrNull() ?: 200).coerceIn(1, 1000)
+                ndjson(ex, actions.wsAfter(after, limit, inlineMax(q)))
+            }
+            path.startsWith("/v1/ws/") && path.endsWith("/raw") && actions != null -> {
+                val id = path.removePrefix("/v1/ws/").removeSuffix("/raw").toIntOrNull() ?: return send(ex, 400, Json.error("BAD_REQUEST", "bad ws id"))
+                val offset = (q["offset"]?.toLongOrNull() ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                val length = (q["length"]?.toLongOrNull() ?: MAX_RAW.toLong()).coerceIn(0L, MAX_RAW.toLong()).toInt()
+                val bytes = actions.wsRaw(id, offset, length) ?: return send(ex, 404, Json.error("NOT_FOUND", "no ws message $id"))
+                octets(ex, bytes, null)
+            }
+            path == "/v1/collaborator/interactions" && actions != null -> ndjson(ex, actions.collaboratorInteractions(q["payload_id"]))
+            path == "/v1/collaborator/health" && actions != null -> send(ex, 200, actions.collaboratorHealth())
             path == "/v1/meta" -> send(ex, 200, source.meta().toJson())
             path == "/v1/history" -> history(ex, q)
             path.startsWith("/v1/items/") && path.endsWith("/raw") -> raw(ex, path, q)
@@ -83,6 +121,55 @@ class BridgeServer(
             }
             else -> send(ex, 404, Json.error("NOT_FOUND", "unknown endpoint $path"))
         }
+    }
+
+    private fun post(ex: HttpExchange, path: String, q: Map<String, String>) {
+        val actions = actions ?: return send(ex, 404, Json.error("NOT_FOUND", "actions are not enabled"))
+        when (path) {
+            "/v1/send" -> {
+                val gate = gate ?: return send(ex, 404, Json.error("NOT_FOUND", "send is not enabled"))
+                val item = gate.send(sendRequest(ex, q))
+                send(ex, 200, item.toJson(inlineMax(q)))
+            }
+            "/v1/repeater" -> {
+                actions.toRepeater(sendRequest(ex, q), q["name"]?.takeIf { it.isNotBlank() } ?: "bwrp")
+                send(ex, 200, Json.obj { field("ok", true) })
+            }
+            "/v1/collaborator/payload" -> send(ex, 200, actions.collaboratorPayload(q["custom_data"]))
+            else -> send(ex, 404, Json.error("NOT_FOUND", "unknown endpoint POST $path"))
+        }
+    }
+
+    private fun sendRequest(ex: HttpExchange, q: Map<String, String>): SendRequest {
+        val body = ex.requestBody.readNBytes(MAX_RAW + 1)
+        if (body.size > MAX_RAW) throw ActionError(413, "TOO_LARGE", "request bodies over $MAX_RAW bytes are refused")
+        if (body.isEmpty()) throw ActionError(400, "BAD_REQUEST", "the POST body must be the raw HTTP request")
+        val mode = when (q["mode"] ?: "auto") {
+            "auto" -> null
+            "h2" -> true
+            "h1" -> false
+            else -> throw ActionError(400, "BAD_REQUEST", "mode must be auto, h1 or h2")
+        }
+        return SendRequest(
+            host = q["host"] ?: throw ActionError(400, "BAD_REQUEST", "host is required"),
+            port = q["port"]?.toIntOrNull() ?: throw ActionError(400, "BAD_REQUEST", "port is required"),
+            secure = q["secure"] == "true",
+            http2 = mode,
+            raw = body,
+        )
+    }
+
+    private fun ndjson(ex: HttpExchange, lines: List<String>) {
+        ex.responseHeaders.set("Content-Type", "application/x-ndjson")
+        ex.sendResponseHeaders(200, 0)
+        ex.responseBody.bufferedWriter(UTF_8).use { w -> lines.forEach { w.write(it); w.write("\n") } }
+    }
+
+    private fun octets(ex: HttpExchange, bytes: ByteArray, total: Int?) {
+        ex.responseHeaders.set("Content-Type", "application/octet-stream")
+        if (total != null) ex.responseHeaders.set("X-Bwrp-Total-Length", total.toString())
+        ex.sendResponseHeaders(200, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+        ex.responseBody.use { it.write(bytes) }
     }
 
     private fun history(ex: HttpExchange, q: Map<String, String>) {

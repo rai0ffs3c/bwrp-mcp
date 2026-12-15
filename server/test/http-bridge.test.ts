@@ -3,93 +3,13 @@
 
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { HttpBridge } from '../src/bridge.ts';
-import type { WireItem } from '../src/bridge.ts';
 import { Store } from '../src/store.ts';
+import { FakeBridge, wire } from './fake-bridge.ts';
 
-
-function wire(id: string, cursor: number, source: string, complete = true): WireItem {
-  const req = Buffer.from(`GET /${id} HTTP/1.1\r\nHost: app.example.com\r\n\r\n`);
-  const resp = Buffer.from('HTTP/1.1 200 OK\r\n\r\nok');
-  return {
-    id,
-    cursor,
-    source,
-    time: new Date().toISOString(),
-    host: 'app.example.com',
-    port: 443,
-    secure: true,
-    method: 'GET',
-    path: `/${id}`,
-    status: complete ? 200 : null,
-    mime: complete ? 'HTML' : null,
-    edited: false,
-    complete,
-    req_len: req.length,
-    req_body_offset: req.length,
-    req_deferred: false,
-    req_b64: req.toString('base64'),
-    req_head_b64: null,
-    resp_len: complete ? resp.length : null,
-    resp_body_offset: complete ? 19 : null,
-    resp_deferred: false,
-    resp_b64: complete ? resp.toString('base64') : null,
-    resp_head_b64: null,
-    notes: null,
-  };
-}
-
-class FakeBridge {
-  token = 'secret-token';
-  instance = 'aaaa0001';
-  proxy: WireItem[] = [];
-  log: WireItem[] = [];
-  requests: string[] = [];
-  private server: Server | null = null;
-  port = 0;
-
-  async start(port = 0) {
-    this.server = createServer((req, res) => {
-      this.requests.push(req.url ?? '');
-      if (req.headers.authorization !== `Bearer ${this.token}`) {
-        res.writeHead(401).end('{"ok":false,"code":"UNAUTHORIZED"}');
-        return;
-      }
-      const u = new URL(req.url ?? '/', 'http://x');
-      if (u.pathname === '/v1/meta') {
-        res.end(JSON.stringify({ kind: 'burp', instance_id: this.instance, project_id: 'proj', project_name: 'test', burp_version: 'fake', proxy_max_id: this.proxy.length, log_max_seq: this.log.length, log_dropped: 0 }));
-      } else if (u.pathname === '/v1/history') {
-        const after = Number(u.searchParams.get('after'));
-        const limit = Number(u.searchParams.get('limit'));
-        const src = u.searchParams.get('stream') === 'proxy' ? this.proxy : this.log;
-        res.setHeader('Content-Type', 'application/x-ndjson');
-        res.end(src.filter((i) => i.cursor > after).slice(0, limit).map((i) => JSON.stringify(i) + '\n').join(''));
-      } else if (u.pathname.startsWith('/v1/items/')) {
-        const id = decodeURIComponent(u.pathname.slice('/v1/items/'.length));
-        const item = [...this.proxy, ...this.log].find((i) => i.id === id);
-        if (item) res.end(JSON.stringify(item));
-        else res.writeHead(404).end('{"ok":false,"code":"NOT_FOUND"}');
-      } else res.writeHead(404).end();
-    });
-    await new Promise<void>((r) => this.server!.listen(port, '127.0.0.1', r));
-    this.port = (this.server!.address() as { port: number }).port;
-    return this;
-  }
-
-  get url() {
-    return `http://127.0.0.1:${this.port}`;
-  }
-
-  async stop() {
-    this.server?.closeAllConnections();
-    await new Promise((r) => (this.server?.listening ? this.server.close(r) : r(undefined)));
-  }
-}
 
 test('sync pulls both streams and re-fetches pending responses', async (t) => {
   const fake = await new FakeBridge().start();
@@ -108,7 +28,7 @@ test('sync pulls both streams and re-fetches pending responses', async (t) => {
   fake.proxy[1] = wire('p:2', 2, 'proxy', true);
   assert.equal(await store.sync(bridge), 0);
   assert.equal(store.get('p:2')!.complete, true);
-  assert.equal(store.get('p:2')!.resp!.body.toString(), 'ok');
+  assert.equal(store.get('p:2')!.resp!.body!.toString(), 'ok');
   assert.ok(fake.requests.some((r) => r.startsWith('/v1/items/p%3A2?')));
   // Order is kept: the updated item did not move.
   assert.deepEqual(store.all().map((i) => i.id), ['p:1', 'p:2', 'x:aaaa0001.1']);

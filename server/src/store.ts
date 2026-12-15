@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import { bodyOffset } from './bridge.ts';
-import type { Bridge, Stream, WireItem } from './bridge.ts';
+import type { Bridge, InteractionWire, IssueWire, Stream, WireItem, WsWire } from './bridge.ts';
 
 export interface Message {
   /** True size in bytes of the whole message. */
@@ -50,6 +50,24 @@ export interface StoredItem {
   resp: Message | null;
 }
 
+export interface WsItem {
+  seq: number;
+  id: string;
+  time: string;
+  timeMs: number;
+  wsId: number;
+  direction: 'client_to_server' | 'server_to_client';
+  host: string;
+  port: number;
+  secure: boolean;
+  path: string;
+  edited: boolean;
+  len: number;
+  deferred: boolean;
+  /** Payload bytes, read from the database on access; null when deferred (over 1 MiB). */
+  payload: Buffer | null;
+}
+
 export function sha256(b: Buffer): string {
   return createHash('sha256').update(b).digest('hex');
 }
@@ -79,7 +97,7 @@ export function deferredMessage(head: Buffer, len: number, off: number): Message
 /** How long sync keeps re-fetching an item that has no response yet. */
 const PENDING_GIVE_UP_MS = 5 * 60_000;
 const PENDING_REFETCH_PER_SYNC = 50;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -114,6 +132,33 @@ CREATE TABLE IF NOT EXISTS blobs (
   head BLOB NOT NULL,
   body BLOB,
   PRIMARY KEY (item_id, part)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ws (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  time TEXT NOT NULL,
+  time_ms INTEGER NOT NULL,
+  ws_id INTEGER NOT NULL,
+  direction TEXT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  secure INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  edited INTEGER NOT NULL,
+  payload_len INTEGER NOT NULL,
+  payload_deferred INTEGER NOT NULL,
+  payload BLOB
+);
+CREATE TABLE IF NOT EXISTS issues (
+  key TEXT PRIMARY KEY,
+  first_seen TEXT NOT NULL,
+  json TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS interactions (
+  key TEXT PRIMARY KEY,
+  payload_id TEXT NOT NULL,
+  time TEXT NOT NULL,
+  json TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS runs (
   run_id INTEGER PRIMARY KEY,
@@ -171,7 +216,8 @@ export class Store {
   private stmts: Record<string, StatementSync> = {};
   private byId = new Map<string, StoredItem>();
   private ordered: StoredItem[] = [];
-  private cursors: Record<Stream, number> = { proxy: 0, log: 0 };
+  private cursors: Record<Stream | 'ws', number> = { proxy: 0, log: 0, ws: 0 };
+  private wsList: WsItem[] = [];
   private projectId: string | null = null;
   private instanceId: string | null = null;
   private pending = new Set<string>();
@@ -207,6 +253,7 @@ export class Store {
     this.byId = new Map();
     this.ordered = [];
     this.pending = new Set();
+    this.wsList = [];
     let path = ':memory:';
     if (this.root) {
       const dir = join(this.root, 'projects', projectKey(projectId));
@@ -222,8 +269,9 @@ export class Store {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
     db.exec(SCHEMA);
     const version = (db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as Row | undefined)?.value;
-    if (version === undefined) db.prepare("INSERT INTO meta VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
-    else if (Number(version) !== SCHEMA_VERSION) throw new Error(`${path} has schema ${version}; this build reads ${SCHEMA_VERSION}`);
+    // Schema changes so far only add tables (CREATE TABLE IF NOT EXISTS above), so older files upgrade in place.
+    if (version !== undefined && Number(version) > SCHEMA_VERSION) throw new Error(`${path} has schema ${version}; this build reads up to ${SCHEMA_VERSION}`);
+    db.prepare("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
     if (fresh) db.prepare("INSERT OR REPLACE INTO meta VALUES ('project_id', ?)").run(projectId);
     this.db = db;
     this.dbPath = path;
@@ -243,6 +291,13 @@ export class Store {
       body: db.prepare('SELECT body FROM blobs WHERE item_id = ? AND part = ?'),
       setMeta: db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)'),
       run: db.prepare('INSERT INTO runs (time, code, ok, stdout, result, error, stats) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING run_id'),
+      upsertWs: db.prepare(`INSERT INTO ws (id, time, time_ms, ws_id, direction, host, port, secure, path, edited, payload_len, payload_deferred, payload)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET edited = excluded.edited RETURNING seq`),
+      wsPayload: db.prepare('SELECT payload FROM ws WHERE id = ?'),
+      putIssue: db.prepare(`INSERT INTO issues (key, first_seen, json) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET json = excluded.json`),
+      issues: db.prepare('SELECT key, first_seen, json FROM issues ORDER BY first_seen, key'),
+      putInteraction: db.prepare('INSERT OR IGNORE INTO interactions (key, payload_id, time, json) VALUES (?, ?, ?, ?)'),
+      interactions: db.prepare('SELECT json FROM interactions ORDER BY time, key'),
     };
     this.load();
   }
@@ -250,7 +305,10 @@ export class Store {
   private load(): void {
     const db = this.db!;
     const meta = new Map((db.prepare('SELECT key, value FROM meta').all() as Row[]).map((r) => [String(r.key), String(r.value)]));
-    this.cursors = { proxy: Number(meta.get('cursor_proxy') ?? 0), log: Number(meta.get('cursor_log') ?? 0) };
+    this.cursors = { proxy: Number(meta.get('cursor_proxy') ?? 0), log: Number(meta.get('cursor_log') ?? 0), ws: Number(meta.get('cursor_ws') ?? 0) };
+    for (const r of db.prepare('SELECT seq, id, time, time_ms, ws_id, direction, host, port, secure, path, edited, payload_len, payload_deferred FROM ws ORDER BY seq').iterate() as Iterable<Row>) {
+      this.wsList.push(this.wsItem(r));
+    }
     this.instanceId = meta.get('instance_id') ?? null;
     const heads = new Map<string, Buffer>();
     for (const r of db.prepare('SELECT item_id, part, head FROM blobs').iterate() as Iterable<Row>) heads.set(`${r.item_id}/${r.part}`, buf(r.head as Uint8Array));
@@ -342,6 +400,77 @@ export class Store {
     return { item, isNew: !old };
   }
 
+  private wsItem(r: Row): WsItem {
+    const stmts = () => this.stmts;
+    const id = String(r.id);
+    const deferred = r.payload_deferred === 1;
+    return {
+      seq: Number(r.seq),
+      id,
+      time: String(r.time),
+      timeMs: Number(r.time_ms),
+      wsId: Number(r.ws_id),
+      direction: String(r.direction) as WsItem['direction'],
+      host: String(r.host),
+      port: Number(r.port),
+      secure: r.secure === 1,
+      path: String(r.path),
+      edited: r.edited === 1,
+      len: Number(r.payload_len),
+      deferred,
+      get payload(): Buffer | null {
+        if (deferred) return null;
+        const row = stmts().wsPayload.get(id) as Row | undefined;
+        return row?.payload ? buf(row.payload as Uint8Array) : Buffer.alloc(0);
+      },
+    };
+  }
+
+  private upsertWs(w: WsWire): void {
+    const payload = w.payload_b64 === null ? null : Buffer.from(w.payload_b64, 'base64');
+    const host = w.host.toLowerCase();
+    const row = this.stmts.upsertWs.get(w.id, w.time, Date.parse(w.time), w.ws_id, w.direction, host, w.port, w.secure ? 1 : 0, w.path, w.edited ? 1 : 0, w.payload_len, w.payload_deferred ? 1 : 0, payload) as Row;
+    if (!this.wsList.some((m) => m.id === w.id)) {
+      this.wsList.push(this.wsItem({ seq: row.seq, id: w.id, time: w.time, time_ms: Date.parse(w.time), ws_id: w.ws_id, direction: w.direction, host, port: w.port, secure: w.secure ? 1 : 0, path: w.path, edited: w.edited ? 1 : 0, payload_len: w.payload_len, payload_deferred: w.payload_deferred ? 1 : 0 }));
+    }
+  }
+
+  wsMessages(): readonly WsItem[] {
+    return this.wsList;
+  }
+
+  /** Stores one item fetched outside sync (a bwrp send, Scanner evidence). */
+  put(w: WireItem): StoredItem {
+    this.requireOpen();
+    return this.transaction(() => this.upsert(w).item);
+  }
+
+  /** Stores the current Scanner issues; returns them with first-seen times. */
+  putIssues(list: IssueWire[]): (IssueWire & { first_seen: string })[] {
+    this.requireOpen();
+    const now = new Date().toISOString();
+    this.transaction(() => {
+      for (const i of list) this.stmts.putIssue.run(i.key, now, JSON.stringify(i));
+    });
+    return (this.stmts.issues.all() as Row[]).map((r) => ({ ...(JSON.parse(String(r.json)) as IssueWire), first_seen: String(r.first_seen) }));
+  }
+
+  /** Stores Collaborator interactions (Burp may hand each one out only once); returns all stored ones. */
+  putInteractions(list: InteractionWire[]): InteractionWire[] {
+    this.requireOpen();
+    this.transaction(() => {
+      for (const i of list) {
+        const key = createHash('sha256').update(JSON.stringify([i.id, i.type, i.time, i.client_ip, i.client_port])).digest('hex').slice(0, 24);
+        this.stmts.putInteraction.run(key, i.id, i.time, JSON.stringify(i));
+      }
+    });
+    return (this.stmts.interactions.all() as Row[]).map((r) => JSON.parse(String(r.json)) as InteractionWire);
+  }
+
+  private requireOpen(): void {
+    if (!this.db) throw Object.assign(new Error('no Burp project is open yet'), { code: 'BRIDGE_DOWN' });
+  }
+
   private transaction<T>(fn: () => T): T {
     this.db!.exec('BEGIN');
     try {
@@ -388,6 +517,18 @@ export class Store {
       }
     }
     this.stmts.setMeta.run('instance_id', meta.instanceId);
+
+    for (;;) {
+      const batch = await bridge.ws(this.cursors.ws, 500);
+      if (batch.length === 0) break;
+      this.transaction(() => {
+        for (const w of batch) {
+          this.upsertWs(w);
+          this.cursors.ws = Math.max(this.cursors.ws, w.cursor);
+        }
+        this.stmts.setMeta.run('cursor_ws', String(this.cursors.ws));
+      });
+    }
 
     const now = Date.now();
     let refetched = 0;

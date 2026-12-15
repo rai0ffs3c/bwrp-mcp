@@ -11,7 +11,7 @@ const port = workerData.port;
 parentPort.on('message', async (m) => {
   const flag = new Int32Array(m.sab);
   try {
-    const res = await fetch(m.url, { headers: m.headers, signal: AbortSignal.timeout(m.timeoutMs) });
+    const res = await fetch(m.url, { method: m.method, headers: m.headers, body: m.body, signal: AbortSignal.timeout(m.timeoutMs) });
     const body = await res.arrayBuffer();
     const headers = Object.fromEntries(res.headers.entries());
     port.postMessage({ status: res.status, headers, body }, [body]);
@@ -45,18 +45,22 @@ export class SyncHttp {
   }
 
   get(url: string, headers: Record<string, string>, timeoutMs: number): SyncResponse {
+    return this.request('GET', url, headers, undefined, timeoutMs);
+  }
+
+  request(method: 'GET' | 'POST', url: string, headers: Record<string, string>, body: Buffer | undefined, timeoutMs: number): SyncResponse {
     const { worker, port } = this.ensure();
     const sab = new SharedArrayBuffer(4);
     const flag = new Int32Array(sab);
-    worker.postMessage({ url, headers, timeoutMs, sab });
+    worker.postMessage({ method, url, headers, body, timeoutMs, sab });
     if (Atomics.wait(flag, 0, 0, timeoutMs + 2_000) === 'timed-out') {
       void this.worker?.terminate();
       this.worker = null;
       this.port = null;
-      throw Object.assign(new Error(`GET ${url} timed out`), { code: 'BRIDGE_DOWN' });
+      throw Object.assign(new Error(`${method} ${url} timed out`), { code: 'BRIDGE_DOWN' });
     }
     const msg = receiveMessageOnPort(port)?.message as { status?: number; headers?: Record<string, string>; body?: ArrayBuffer; error?: string } | undefined;
-    if (!msg || msg.error !== undefined) throw Object.assign(new Error(`GET ${url} failed: ${msg?.error ?? 'no reply'}`), { code: 'BRIDGE_DOWN' });
+    if (!msg || msg.error !== undefined) throw Object.assign(new Error(`${method} ${url} failed: ${msg?.error ?? 'no reply'}`), { code: 'BRIDGE_DOWN' });
     return { status: msg.status!, headers: msg.headers!, body: Buffer.from(msg.body!) };
   }
 }

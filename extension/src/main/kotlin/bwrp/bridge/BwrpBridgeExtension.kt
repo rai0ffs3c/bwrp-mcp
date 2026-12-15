@@ -21,7 +21,9 @@ class BwrpBridgeExtension : BurpExtension {
         val log = TrafficLog(instanceId)
         val httpRegistration = api.http().registerHttpHandler(log)
         val source = MontoyaSource(api, log, instanceId)
-        val server = BridgeServer(source, token, port) { api.logging().logToError(it) }
+        val actions = MontoyaActions(api, log)
+        val gate = SendGate(actions, SwingApprover({ api.userInterface().swingUtils().suiteFrame() }))
+        val server = BridgeServer(source, token, port, actions, gate) { api.logging().logToError(it) }
         server.start()
 
         val file = BridgeFile()

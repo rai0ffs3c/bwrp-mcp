@@ -6,7 +6,8 @@
 // - Every execute() reply carries a run_id; the run (code, full output) is kept in the
 //   project's evidence store. Cite run_id in findings; burp.run(id) reads one back.
 // - Errors throw a BurpError with a `code` (BAD_FILTER, BAD_REGEX, NOT_FOUND,
-//   BAD_ARGUMENT, NOT_IMPLEMENTED). Do not catch them to carry on with empty data.
+//   BAD_ARGUMENT, TOO_LARGE, OUT_OF_SCOPE, DENIED, APPROVAL_TIMEOUT, NO_UI, NOT_AVAILABLE,
+//   COLLABORATOR_UNREACHABLE, BRIDGE_DOWN). Do not catch them to carry on with empty data.
 // - State that something is ABSENT only from assertAbsent() with absent === true
 //   (which implies skipped === 0). absent === null means part of the data was not
 //   scanned (time budget), so nothing can be concluded.
@@ -17,12 +18,19 @@
 //   unless you pass `deep: true`, which reads them from Burp (up to 256 MiB each; slower).
 //   get() returns a 64 KiB slice of a deferred body by default; ask for other slices
 //   with `body: { offset, length }` (max 8 MiB per call).
+// - burp.send() sends ONLY to targets in Burp's target scope, and a human approves each
+//   request in a Burp dialog (or allows the host for the session). It may block up to
+//   2 minutes; that wait does not count against timeout_ms. Refusals throw OUT_OF_SCOPE,
+//   DENIED, APPROVAL_TIMEOUT or NO_UI: report them, do not retry around them.
 // - `host` compares the parsed request host exactly; `hostSuffix: "example.com"`
 //   matches a.example.com but not example.com.evil.test. Never match hosts as URL
 //   substrings.
 
 type Where = 'url' | 'req.headers' | 'req.body' | 'resp.headers' | 'resp.body';
-/** proxy, repeater, intruder, scanner, extension, or another Burp tool name in lowercase. */
+/**
+ * proxy, repeater, intruder, scanner, extension, bwrp (sent by burp.send), issue (Scanner
+ * evidence; only returned when `source` asks for it), or another Burp tool name in lowercase.
+ */
 type Source = string;
 
 interface Filter {
@@ -127,10 +135,39 @@ declare const burp: {
   timeline(f?: Filter): { rows: { id: string; time: string; source: Source; method: string; host: string; path: string; status: number | null }[] } & Coverage;
   /** A previous execute() run of this project (code, full stdout, result, stats), by the run_id its reply carried. */
   run(runId: number): { run_id: number; time: string; ok: boolean; code: string; stdout: string; result: unknown; error: unknown; stats: object };
-  /** M3: send a request through Burp (scope check + approval). Throws NOT_IMPLEMENTED in M0. */
-  send(req: { raw: string; host: string; port: number; secure: boolean; http2?: boolean }): Item;
-  /** M3: open a Repeater tab. Throws NOT_IMPLEMENTED in M0. */
-  repeater(req: { raw: string; host: string; port: number; secure: boolean; name?: string }): void;
+  /**
+   * Sends a request through Burp: target scope check, then human approval in Burp. Returns the
+   * recorded item (source "bwrp"), also stored for later queries. Give the request as `raw`
+   * text (sent as UTF-8, byte for byte), `rawB64`, or `from` an item id to replay it unchanged;
+   * host/port/secure default to that item's. http2: undefined lets Burp negotiate.
+   */
+  send(req: SendInput): Item;
+  /** Opens a Repeater tab with the request (nothing is sent). */
+  repeater(req: SendInput & { name?: string }): { ok: true; name: string };
+  /** The exact request bytes of an item as text, to edit and pass to send({ raw }). */
+  rawRequest(id: string): { text: string; encoding: 'utf8' | 'base64'; len: number; sha256: string };
+  /** Scanner issues (fetched fresh, stored with first-seen time). Evidence ids work with get() and send({ from }). */
+  issues(f?: { severity?: ('high' | 'medium' | 'low' | 'information' | 'false_positive')[]; confidence?: ('certain' | 'firm' | 'tentative')[]; host?: string; name?: string }): Issue[];
+  /** Proxy WebSocket messages. Payloads over 64 KiB come as a slice; match scans whole payloads (deferred ones with deep). */
+  ws(
+    f?: { host?: string; hostSuffix?: string; direction?: 'client_to_server' | 'server_to_client'; wsId?: number; path?: string; since?: string; until?: string; match?: { re: string; flags?: string } },
+    o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions,
+  ): { messages: WsMessage[]; total: number; returned: number; cursor: string | null } & Coverage;
+  /** One WebSocket message, with any slice of its payload. */
+  wsGet(id: string, slice?: { offset?: number; length?: number }): WsMessage;
+  collaborator: {
+    /** A new Burp Collaborator payload (Burp Professional). customData: 1-16 letters or digits. Put `payload` in your test input. */
+    payload(customData?: string): { payload: string; id: string; server: string; custom_data: string | null };
+    /**
+     * Interactions (DNS, HTTP, SMTP) for one payload id, or all. Each is stored, so polling again
+     * never loses one. Interactions can take a minute to arrive: poll again before concluding.
+     * Throws COLLABORATOR_UNREACHABLE instead of returning [] when Burp cannot resolve its
+     * polling server, because then an empty list would prove nothing.
+     */
+    interactions(payloadId?: string): Interaction[];
+    /** Whether Burp can resolve the Collaborator polling host (null: cannot be checked). */
+    health(): { server: string; polling_host: string | null; polling_resolves: boolean | null; detail: string | null };
+  };
   util: {
     b64decode(s: string): string;
     b64encode(s: string): string;
@@ -139,6 +176,59 @@ declare const burp: {
     cookies(cookieHeader: string): Record<string, string>;
   };
 };
+
+interface SendInput {
+  raw?: string;
+  rawB64?: string;
+  /** Item id to replay; its request bytes are used when raw/rawB64 are absent, and its target by default. */
+  from?: string;
+  host?: string;
+  port?: number;
+  secure?: boolean;
+  http2?: boolean;
+}
+
+interface Issue {
+  key: string;
+  name: string;
+  severity: string;
+  confidence: string;
+  baseUrl: string;
+  host: string | null;
+  firstSeen: string;
+  detail: string | null;
+  remediation: string | null;
+  background: string | null;
+  typeIndex: number;
+  /** Item ids ("i:<key>.<n>") of the request/response pairs Burp attached. */
+  evidence: string[];
+  collaboratorInteractions: number;
+}
+
+interface WsMessage {
+  id: string;
+  time: string;
+  wsId: number;
+  direction: 'client_to_server' | 'server_to_client';
+  host: string;
+  path: string;
+  edited?: boolean;
+  len: number;
+  deferred: boolean;
+  payload: Body;
+}
+
+interface Interaction {
+  id: string;
+  type: string;
+  time: string;
+  clientIp: string;
+  clientPort: number;
+  customData: string | null;
+  dns: { queryType: string; query: { text: string; encoding: 'utf8' | 'base64' } } | null;
+  http: { protocol: string; request: Body | null; response: Body | null } | null;
+  smtp: { protocol: string; conversation: string } | null;
+}
 
 /** Prints values (objects as JSON). console.log is an alias. */
 declare function print(...values: unknown[]): void;

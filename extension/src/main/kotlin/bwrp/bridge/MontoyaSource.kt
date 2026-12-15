@@ -52,6 +52,11 @@ class MontoyaSource(
             val n = id.removePrefix("p:").toIntOrNull() ?: return null
             return api.proxy().history(ProxyHistoryFilter { it.id() == n }).firstOrNull()?.let(::wire)
         }
+        if (id.startsWith("i:")) {
+            val (key, n) = id.removePrefix("i:").split('.', limit = 2).let { it[0] to (it.getOrNull(1)?.toIntOrNull() ?: return null) }
+            val issue = api.siteMap().issues().firstOrNull { issueKey(it) == key } ?: return null
+            return MontoyaActions.evidenceItem(issue, key, n)
+        }
         if (id.startsWith("x:$instanceId.")) {
             val seq = id.removePrefix("x:$instanceId.").toLongOrNull() ?: return null
             return log.item(seq)
