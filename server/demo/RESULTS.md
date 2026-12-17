@@ -25,7 +25,7 @@ const r = burp.assertAbsent('bwrp-canary-7f3a',
   { hostSuffix: 'account.example.com', method: ['POST'], path: '^/proofs/(DisableTfa|DeleteProof)$' },
   { in: ['req.headers', 'req.body'] });
 ```
-Reply, 341 bytes:
+Reply, 365 bytes:
 ```
 {
   "absent": false,
@@ -33,7 +33,8 @@ Reply, 341 bytes:
   "firstHit": {
     "id": "p:23",
     "in": "req.headers",
-    "offset": 4237
+    "offset": 4237,
+    "byteOffset": 4237
   },
   "scannedItems": 7,
   "skipped": 0,
@@ -43,7 +44,7 @@ Reply, 341 bytes:
   }
 }
 
-{"ok":true,"run_id":1,"result":null,"stats":{"items_scanned":14,"bytes_scanned":31662,"host_calls":2,"ms":8},"overflow":null}
+{"ok":true,"run_id":1,"result":null,"stats":{"items_scanned":14,"bytes_scanned":31662,"host_calls":2,"ms":9},"overflow":null}
 ```
 
 ## 2. Which requests call GetCredentialType?
@@ -63,7 +64,7 @@ Reply, 341 bytes:
 
 **bwrp-mcp**: Burp's own request time on every row, headers parsed whatever the line ending. Reply, 794 bytes:
 ```
-{"ok":true,"run_id":3,"result":["p:23  proxy  2026-12-10T14:49:11.826Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:12 GMT","p:24  proxy  2026-12-10T14:49:13.646Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:13 GMT","p:25  proxy  2026-12-10T14:49:16.001Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:16 GMT","p:26  proxy  2026-12-10T14:49:18.517Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:18 GMT","p:27  proxy  2026-12-10T14:49:21.040Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:21 GMT","p:28  proxy  2026-12-10T14:49:21.891Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:22 GMT","x:1  repeater  2026-12-10T14:49:24.293Z  /proofs/DisableTfa  403  Thu, 10 Dec 2026 14:49:24 GMT"],"stats":{"items_scanned":7,"bytes_scanned":0,"host_calls":8,"ms":2},"overflow":null}
+{"ok":true,"run_id":3,"result":["p:23  proxy  2026-12-10T14:49:11.826Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:12 GMT","p:24  proxy  2026-12-10T14:49:13.646Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:13 GMT","p:25  proxy  2026-12-10T14:49:16.001Z  /proofs/DisableTfa  200  Thu, 10 Dec 2026 14:49:16 GMT","p:26  proxy  2026-12-10T14:49:18.517Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:18 GMT","p:27  proxy  2026-12-10T14:49:21.040Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:21 GMT","p:28  proxy  2026-12-10T14:49:21.891Z  /proofs/DeleteProof  200  Thu, 10 Dec 2026 14:49:22 GMT","x:1  repeater  2026-12-10T14:49:24.293Z  /proofs/DisableTfa  403  Thu, 10 Dec 2026 14:49:24 GMT"],"stats":{"items_scanned":7,"bytes_scanned":0,"host_calls":8,"ms":3},"overflow":null}
 ```
 
 ## 4. A mistake in the call
@@ -72,7 +73,7 @@ Reply, 341 bytes:
 
 **bwrp-mcp**: a typo in a filter key throws; the tool result has `isError: true`:
 ```
-{"ok":false,"run_id":4,"error":{"code":"BAD_FILTER","message":"unknown filter key \"hostname\"; allowed: source, host, hostSuffix, method, path, status, agent, since, until, afterId, match","line":1},"result":null,"stats":{"items_scanned":0,"bytes_scanned":0,"host_calls":1,"ms":2},"overflow":null}
+{"ok":false,"run_id":4,"error":{"code":"BAD_FILTER","message":"unknown filter key \"hostname\"; allowed: source, host, hostSuffix, method, path, status, agent, since, until, afterId, match, inScope","line":1},"result":null,"stats":{"items_scanned":0,"bytes_scanned":0,"host_calls":1,"ms":1},"overflow":null}
 ```
 
 ## 5. Printing too much
@@ -87,14 +88,14 @@ Printing a 28.4 KB JS bundle returns the first 12.0 KB and an overflow handle in
     "items_scanned": 0,
     "bytes_scanned": 0,
     "host_calls": 1,
-    "ms": 1
+    "ms": 2
   },
   "overflow": {
-    "handle": "out_a1eb8509cb8a",
+    "handle": "out_ff871a303388",
     "totalBytes": 29125,
     "returnedBytes": 12288,
     "sha256": "bef6bd8d3d30a45c9596463109be8404951beb6f4fe3ca9264a3d75e81dd9c50",
-    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_a1eb8509cb8a\", offset: 12288}) for the rest, or print less."
+    "hint": "Output exceeded 12288 bytes. stdout holds bytes 0-12288 of stdout + return value. Call read_output({handle: \"out_ff871a303388\", offset: 12288}) for the rest, or print less."
   }
 }
 ```
@@ -108,4 +109,4 @@ Printing a 28.4 KB JS bundle returns the first 12.0 KB and an overflow handle in
 | Server | Bytes into context | Correct answer |
 | --- | --- | --- |
 | PortSwigger mcp-server | 39,558 | No: canary "absent", bundle counted as auth call, Repeater replay missing |
-| bwrp-mcp | 513 | Yes, with coverage (assertAbsent scanned 7 items, 0 skipped) |
+| bwrp-mcp | 537 | Yes, with coverage (assertAbsent scanned 7 items, 0 skipped) |

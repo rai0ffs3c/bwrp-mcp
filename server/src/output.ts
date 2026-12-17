@@ -31,7 +31,8 @@ export class OutputStore {
 
   /** Applies the ceiling to one run's stdout + result. */
   fit(stdout: string, result: unknown): { stdout: string; result: unknown; overflow: Overflow | null } {
-    const resultText = result === null ? '' : JSON.stringify(result, null, 2);
+    // Compact, as in the reply when it fits: indentation would spend the ceiling on spaces.
+    const resultText = result === null ? '' : JSON.stringify(result);
     const size = Buffer.byteLength(stdout) + Buffer.byteLength(resultText);
     if (size <= this.ceiling) return { stdout, result, overflow: null };
     const full = Buffer.from(resultText === '' ? stdout : `${stdout}--- return value ---\n${resultText}\n`);

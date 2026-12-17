@@ -5,6 +5,7 @@
 //   - every scan reports coverage, and absence is only claimed with skipped === 0;
 //   - bad input throws an ApiError with a code, never an empty result.
 
+import { isUtf8 } from 'node:buffer';
 import type { Bridge, InteractionWire, Part, SendInput, SettingsKind } from './bridge.ts';
 import type { Message, StoredItem, Store, WsItem } from './store.ts';
 import { headInfo, sha256 } from './store.ts';
@@ -202,6 +203,36 @@ function compileFilter(f: unknown): CompiledFilter {
   };
 }
 
+/** Most grep hits one call returns; more is an error, not a silent cap. */
+export const GREP_MAX_HITS = 5000;
+
+/** Byte offset of a character offset in a scanned part, or null when it cannot be exact. */
+function byteOffset(p: { text: string; enc: 'latin1' | 'utf8' | null }, index: number): number | null {
+  if (p.enc === 'latin1') return index;
+  if (p.enc === null) return null;
+  return Buffer.byteLength(p.text.slice(0, index), 'utf8');
+}
+
+/** WHATWG URL parsing for scripts (the sandbox has no URL class). */
+function parseUrl(raw: unknown) {
+  if (typeof raw !== 'string') throw new ApiError('BAD_ARGUMENT', 'parseUrl takes a string');
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new ApiError('BAD_ARGUMENT', `not an absolute URL: ${raw.slice(0, 200)}`);
+  }
+  return {
+    protocol: u.protocol.replace(/:$/, ''),
+    host: u.hostname,
+    port: u.port === '' ? (u.protocol === 'https:' ? 443 : u.protocol === 'http:' ? 80 : null) : Number(u.port),
+    path: u.pathname,
+    query: u.search.replace(/^\?/, ''),
+    params: [...u.searchParams.entries()],
+    fragment: u.hash.replace(/^#/, ''),
+  };
+}
+
 function url(item: StoredItem): string {
   const scheme = item.secure ? 'https' : 'http';
   const port = (item.secure && item.port === 443) || (!item.secure && item.port === 80) ? '' : `:${item.port}`;
@@ -286,6 +317,12 @@ export class HostApi {
         return this.query(args[0], opt<{ limit?: number; order?: 'asc' | 'desc' } & ScanOptions>(args[1]));
       case 'get':
         return this.get(args[0], opt<{ body?: { offset?: number; length?: number } }>(args[1]));
+      case 'meta': {
+        if (typeof args[0] !== 'string') throw new ApiError('BAD_ARGUMENT', 'meta(id): id must be a string such as "p:12"');
+        const item = this.store.get(args[0]);
+        if (!item) throw new ApiError('NOT_FOUND', `no item ${args[0]}`);
+        return { ...meta(item), notes: item.notes };
+      }
       case 'grep':
         return this.grep(args[0], args[1], args[2] as { in: Where[]; flags?: string; context?: number; max?: number } & ScanOptions);
       case 'assertAbsent':
@@ -300,6 +337,11 @@ export class HostApi {
         return decodeURIComponent(String(args[0]).replace(/\+/g, ' '));
       case 'jwtDecode':
         return this.jwt(String(args[0]));
+      case 'parseUrl':
+        return parseUrl(args[0]);
+      case 'byteLength':
+        if (typeof args[0] !== 'string') throw new ApiError('BAD_ARGUMENT', 'byteLength takes a string');
+        return Buffer.byteLength(args[0], 'utf8');
       case 'send':
         return this.send(args[0]);
       case 'repeater':
@@ -377,17 +419,22 @@ export class HostApi {
   }
 
   /** Text of one part as regexes see it, or null when it was not read (deferred, too large, timeout). */
-  private part(item: StoredItem, where: Where, deep: boolean): { text: string; bytes: number } | null {
+  /**
+   * The text of one part, as scanned. `enc` says how to turn a character offset in it back
+   * into a byte offset: headers are latin1 (one byte per character), bodies UTF-8; null for
+   * a body that is not valid UTF-8, where replacement characters break the mapping.
+   */
+  private part(item: StoredItem, where: Where, deep: boolean): { text: string; bytes: number; enc: 'latin1' | 'utf8' | null } | null {
     if (where === 'url') {
       const u = url(item);
-      return { text: u, bytes: Buffer.byteLength(u) };
+      return { text: u, bytes: Buffer.byteLength(u), enc: 'utf8' };
     }
     const [p, which] = where.split('.') as [Part, 'headers' | 'body'];
     const m = p === 'req' ? item.req : item.resp;
-    if (!m) return { text: '', bytes: 0 };
+    if (!m) return { text: '', bytes: 0, enc: 'utf8' };
     if (which === 'headers') {
       const h = m.head; // one database read
-      return { text: h.toString('latin1'), bytes: h.length };
+      return { text: h.toString('latin1'), bytes: h.length, enc: 'latin1' };
     }
     let b = m.body;
     if (b === null) {
@@ -395,7 +442,7 @@ export class HostApi {
       b = this.deferredBody(item, p, m);
       if (b === null) return null;
     }
-    return { text: b.toString('utf8'), bytes: b.length };
+    return { text: b.toString('utf8'), bytes: b.length, enc: isUtf8(b) ? 'utf8' : null };
   }
 
   /** Items passing metadata filters, in history order, honouring afterId. */
@@ -502,10 +549,11 @@ export class HostApi {
     const where = checkWhere(o?.in, 'grep options');
     const rx = compile(re, o?.flags, 'g');
     const ctx = Math.max(0, Math.min(400, int(o?.context, 'context', 60)));
-    const max = Math.max(1, Math.min(500, int(o?.max, 'max', 50)));
+    const max = int(o?.max, 'max', 50);
+    if (max < 1 || max > GREP_MAX_HITS) throw new ApiError('BAD_ARGUMENT', `grep max must be 1-${GREP_MAX_HITS}; count the rest with totalHits, or narrow the filter`);
     const deep = o?.deep === true;
     const { matched, cov } = this.scan(f, deep);
-    const hits: { id: string; in: Where; offset: number; snippet: Body }[] = [];
+    const hits: { id: string; in: Where; offset: number; byteOffset: number | null; snippet: Body }[] = [];
     let total = 0;
     for (const item of matched) {
       let unread = false;
@@ -523,7 +571,7 @@ export class HostApi {
           if (hits.length < max) {
             const start = Math.max(0, m.index - ctx);
             const end = Math.min(p.text.length, m.index + m[0].length + ctx);
-            hits.push({ id: item.id, in: w, offset: m.index, snippet: { text: p.text.slice(start, end), encoding: 'utf8', len: p.text.length, sha256: null, slice: { offset: start, length: end - start } } });
+            hits.push({ id: item.id, in: w, offset: m.index, byteOffset: byteOffset(p, m.index), snippet: { text: p.text.slice(start, end), encoding: 'utf8', len: p.text.length, sha256: null, slice: { offset: start, length: end - start } } });
           }
           if (m[0] === '') rx.lastIndex++;
         }
@@ -545,7 +593,7 @@ export class HostApi {
     const deep = o?.deep === true;
     const { items } = this.candidates(f);
     const cov = newCoverage();
-    const firstHits: { id: string; in: Where; offset: number }[] = [];
+    const firstHits: { id: string; in: Where; offset: number; byteOffset: number | null }[] = [];
     let hitCount = 0;
     for (const item of items) {
       if (Date.now() > this.deadline) {
@@ -563,7 +611,7 @@ export class HostApi {
         rx.lastIndex = 0;
         for (let m = rx.exec(p.text); m; m = rx.exec(p.text)) {
           hitCount++;
-          if (firstHits.length < 5) firstHits.push({ id: item.id, in: w, offset: m.index });
+          if (firstHits.length < 5) firstHits.push({ id: item.id, in: w, offset: m.index, byteOffset: byteOffset(p, m.index) });
           if (m[0] === '') rx.lastIndex++;
         }
       }

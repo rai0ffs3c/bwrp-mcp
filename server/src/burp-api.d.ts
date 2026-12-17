@@ -18,7 +18,13 @@
 //   stay in Burp. Scans skip deferred bodies (they show up in `skipped`/`skippedIds`)
 //   unless you pass `deep: true`, which reads them from Burp (up to 256 MiB each; slower).
 //   get() returns a 64 KiB slice of a deferred body by default; ask for other slices
-//   with `body: { offset, length }` (max 8 MiB per call).
+//   with `body: { offset, length }` (max 8 MiB per call). A body over 256 MiB is never
+//   scanned, even with deep: exclude it with a filter and say so in your report.
+// - Offsets: get()'s `body.offset` counts BYTES. grep/assertAbsent hits give `offset` in
+//   characters of the decoded text and `byteOffset` in bytes; pass byteOffset to get().
+//   byteOffset is null for a body that is not valid UTF-8.
+// - The sandbox is plain ES2023: no URL, TextEncoder, fetch or timers. Use
+//   burp.util.parseUrl and burp.util.byteLength instead.
 // - burp.send() sends ONLY to targets in Burp's target scope, and a human approves each
 //   request in a Burp dialog (or allows the host for the session). It may block up to
 //   2 minutes; that wait does not count against timeout_ms. Refusals throw OUT_OF_SCOPE,
@@ -132,24 +138,34 @@ interface Item extends ItemMeta {
 }
 
 declare const burp: {
-  /** Items matching the filter, metadata only. Default limit 50, max 1000. */
+  /**
+   * Items matching the filter, metadata only. Default limit 50, max 1000. `total` counts every
+   * match of the filter, including afterId: with afterId it is what is left after the cursor.
+   * Page with { ...f, afterId: cursor } until cursor is null.
+   */
   query(f?: Filter, o?: { limit?: number; order?: 'asc' | 'desc' } & ScanOptions): { items: ItemMeta[]; total: number; returned: number; cursor: string | null } & Coverage;
   /** One item. Bodies are complete unless deferred or o.body asks for a slice. Throws NOT_FOUND. */
   get(id: string, o?: { body?: { offset?: number; length?: number } }): Item;
+  /** One item's metadata and notes, without reading any message. Throws NOT_FOUND. */
+  meta(id: string): ItemMeta & { notes: string | null };
   /** All values of a header, case-insensitive. Pure helper, no host call. */
   header(item: Item, part: 'req' | 'resp', name: string): string[];
-  /** Regex hits with context. offset = character offset in the decoded part. */
+  /**
+   * Regex hits with context. offset: characters into the decoded part; byteOffset: bytes,
+   * for get()'s body.offset. max: default 50, at most 5000 (more throws BAD_ARGUMENT);
+   * totalHits counts every hit, `more` the ones not returned.
+   */
   grep(
     f: Filter | undefined,
     re: string,
     o: { in: Where[]; flags?: string; context?: number; max?: number } & ScanOptions,
-  ): { hits: { id: string; in: Where; offset: number; snippet: Body }[]; totalHits: number; more: number } & Coverage;
+  ): { hits: { id: string; in: Where; offset: number; byteOffset: number | null; snippet: Body }[]; totalHits: number; more: number } & Coverage;
   /** Exhaustive search for a literal string or { re }. The only valid basis for an absence claim. */
   assertAbsent(
     needle: string | { re: string; flags?: string },
     f: Filter | undefined,
     o: { in: Where[] } & ScanOptions,
-  ): { absent: boolean | null; hitCount: number; firstHits: { id: string; in: Where; offset: number }[] } & Coverage;
+  ): { absent: boolean | null; hitCount: number; firstHits: { id: string; in: Where; offset: number; byteOffset: number | null }[] } & Coverage;
   /** Compact rows in history order. */
   timeline(f?: Filter): { rows: { id: string; time: string; source: Source; method: string; host: string; path: string; status: number | null }[] } & Coverage;
   /** A previous execute() run of this project (code, full stdout, result, stats), by the run_id its reply carried. */
@@ -221,6 +237,10 @@ declare const burp: {
     urlDecode(s: string): string;
     jwtDecode(t: string): { header: object; payload: object; signed: boolean };
     cookies(cookieHeader: string): Record<string, string>;
+    /** WHATWG URL parsing; port filled in for http/https. Throws BAD_ARGUMENT for a relative URL. */
+    parseUrl(url: string): { protocol: string; host: string; port: number | null; path: string; query: string; params: [string, string][]; fragment: string };
+    /** UTF-8 length in bytes. */
+    byteLength(s: string): number;
   };
 };
 

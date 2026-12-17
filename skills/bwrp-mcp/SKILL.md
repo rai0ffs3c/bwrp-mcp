@@ -29,22 +29,31 @@ you. Work in scripts; do not pull history into your context to read it.
   you need it. Usually the script should have printed less.
 - A thrown error has a `code` (`BAD_FILTER`, `NOT_FOUND`, `BRIDGE_DOWN`, ...). Fix the script
   or report it. Never wrap calls in try/catch to carry on with empty data.
+- The sandbox is plain JavaScript: no `URL`, `TextEncoder`, `fetch` or timers. Use
+  `burp.util.parseUrl(u)` and `burp.util.byteLength(s)`.
+- `burp.meta(id)` gives one item's metadata without reading its messages.
 
 ## Recipes
 
-Map the API surface of one host:
+Map the API surface of one host, every page, static assets left out:
 
 ```js
-const q = burp.query({ hostSuffix: 'example.com', source: ['proxy'] }, { limit: 1000 });
+const f = { hostSuffix: 'example.com', source: ['proxy'] };
+const asset = /\.(js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map)$|^\/(_next|static|assets)\//i;
 const seen = {};
-for (const i of q.items) {
-  const key = i.method + ' ' + i.path.split('?')[0];
-  seen[key] = (seen[key] || 0) + 1;
+let total = null;
+for (let page = burp.query(f, { limit: 1000 }); ; page = burp.query({ ...f, afterId: page.cursor }, { limit: 1000 })) {
+  if (total === null) total = page.total; // later pages count only what is left after the cursor
+  for (const i of page.items) {
+    const path = i.path.split('?')[0];
+    if (asset.test(path)) continue;
+    const key = i.method + ' ' + path;
+    seen[key] = (seen[key] || 0) + 1;
+  }
+  if (!page.cursor) break;
 }
-return { total: q.total, more: q.cursor !== null, endpoints: seen };
+return { total, endpoints: seen };
 ```
-
-`total` can exceed what one call returns; page with `{ afterId: q.cursor }` until `cursor` is null.
 
 Find where a value appears (tokens, ids, reflections), with context:
 
@@ -53,6 +62,18 @@ const g = burp.grep({ hostSuffix: 'example.com' }, 'session[_-]?id', {
   in: ['req.headers', 'resp.headers', 'resp.body'], flags: 'i', context: 40, max: 20,
 });
 return { totalHits: g.totalHits, skipped: g.skipped, hits: g.hits.map(h => [h.id, h.in, h.snippet.text]) };
+```
+
+`max` is at most 5000; `totalHits` counts every hit even when fewer are returned.
+
+Read more around a hit in a body. `offset` counts characters, `get()` counts bytes, so pass
+`byteOffset` (null when the body is not valid UTF-8):
+
+```js
+const h = burp.grep({}, 'function', { in: ['resp.body'], max: 1 }).hits[0];
+if (!h) return 'no hit';
+const around = burp.get(h.id, { body: { offset: Math.max(0, h.byteOffset - 100), length: 400 } }).resp.body;
+return { id: h.id, chars: h.offset, bytes: h.byteOffset, text: around.text };
 ```
 
 Prove a value never leaks (the only valid basis for "not found"):
@@ -64,6 +85,8 @@ return { absent: r.absent, hits: r.firstHits, scanned: r.scannedItems, skipped: 
 
 Report `absent: true` as absent. Report `absent: null` as "not fully checked", with
 `skipped` and `skippedIds`. Without `deep: true`, bodies over 1 MiB are skipped, not searched.
+Bodies over 256 MiB are skipped even with `deep`: leave them out with a filter (for example
+`afterId` ranges or `path`) and name them in the report as not checked.
 
 Read one item, then a later part of a large body:
 

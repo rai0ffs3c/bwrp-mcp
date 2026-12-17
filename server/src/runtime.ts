@@ -88,7 +88,10 @@ export class Runtime implements RuntimeLike {
         const agent = meta.agentPorts.length
           ? `agent proxy listener ports: ${meta.agentPorts.join(', ')} (send your browser/HTTP traffic through one of them)`
           : 'agent proxy listener ports: none set in Burp (your proxy traffic is not labelled)';
-        return `// bridge: ${meta.description}; ${this.store.size} items in ${this.store.dbPath}${dropped}\n// ${agent}\n// ${this.scopeLine()}`;
+        // Count what query({}) counts: Scanner evidence (source "issue") only shows on request.
+        const evidence = this.store.all().filter((i) => i.source === 'issue').length;
+        const items = `${this.store.size - evidence} history items${evidence ? ` (+${evidence} Scanner evidence)` : ''}`;
+        return `// bridge: ${meta.description}; ${items} in ${this.store.dbPath}${dropped}\n// ${agent}\n// ${this.scopeLine()}`;
       } catch (e) {
         return `// bridge: ${(e as BridgeError).code ?? 'BRIDGE_DOWN'} - ${(e as Error).message}`;
       }

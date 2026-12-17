@@ -43,6 +43,7 @@ const PRELUDE = String.raw`
   globalThis.burp = Object.freeze({
     query: (f, o) => call('query', [f, o]),
     get: (id, o) => call('get', [id, o]),
+    meta: (id) => call('meta', [id]),
     grep: (f, re, o) => call('grep', [f, re, o]),
     assertAbsent: (needle, f, o) => call('assertAbsent', [needle, f, o]),
     timeline: (f) => call('timeline', [f]),
@@ -79,6 +80,8 @@ const PRELUDE = String.raw`
       b64encode: (s) => call('b64encode', [s]),
       urlDecode: (s) => call('urlDecode', [s]),
       jwtDecode: (t) => call('jwtDecode', [t]),
+      parseUrl: (u) => call('parseUrl', [u]),
+      byteLength: (s) => call('byteLength', [s]),
       cookies,
     }),
   });
