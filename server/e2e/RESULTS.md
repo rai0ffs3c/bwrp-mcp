@@ -48,3 +48,21 @@ After (id window):
   page for Montoya's full pass over the history (200 pages of 500) plus the server's parsing
   and SQLite writes.
 - At 1,000 and 10,000 items the differences are within run-to-run noise.
+
+## Sync page size: 500 against 1000
+
+`SYNC_PAGE` is how many items the server asks the bridge for per sync request. Same build of
+the extension (id window), `--repeat 3`: each cell is three first syncs into a fresh store,
+sorted; the median is in bold. Both runs passed 9/9 checks.
+
+| Items | 500 per page | 1000 per page |
+| --- | --- | --- |
+| 1,000 | 175 ms, **183 ms**, 202 ms | 176 ms, **184 ms**, 184 ms |
+| 10,000 | 453 ms, **476 ms**, 552 ms | 479 ms, **508 ms**, 547 ms |
+| 100,000 | 4.70 s, **4.90 s**, 5.05 s | 4.13 s, **4.44 s**, 4.46 s |
+
+- At 100,000 items a first sync drops from 4.90 s to 4.44 s (median, about 9%); the ranges do
+  not overlap. At 1,000 and 10,000 items there is no difference.
+- Halving the pages saves 100 passes of Montoya over the history (about 10 ms each), but only
+  half of that shows: most of a first sync is decoding, encoding and SQLite writes, not
+  Montoya.

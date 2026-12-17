@@ -2,6 +2,7 @@
 //
 //   npm run e2e                                  checks on ~1,000 proxied items
 //   npm run e2e -- --measure 1000,10000,100000   then times Montoya at each history size
+//   ... --repeat 3                               median of 3 first syncs per size
 //
 // It starts a local HTTP target, launches Burp headless with a temporary data dir (Community
 // Edition unless that dir holds a licence), sends traffic through two proxy listeners (the
@@ -22,6 +23,10 @@ const args = process.argv.slice(2);
 const measureAt = (() => {
   const i = args.indexOf('--measure');
   return i < 0 ? [] : args[i + 1].split(',').map(Number).filter((n) => n > 0).sort((a, b) => a - b);
+})();
+const repeat = (() => {
+  const i = args.indexOf('--repeat');
+  return i < 0 ? 1 : Math.max(1, Number(args[i + 1]) || 1);
 })();
 const out = (() => {
   const i = args.indexOf('--out');
@@ -232,17 +237,27 @@ async function measure(burp: BurpRun, level: number, root: string): Promise<stri
   const page = await times(3, () => b.get(`/v1/history?stream=proxy&after=${Math.max(0, level - 1000)}&limit=1000`));
   const bigId = JSON.parse((await b.get('/v1/history?stream=proxy&after=0&limit=1000')).text.split('\n').find((l) => l.includes('"/big"')) ?? 'null');
   const slice = bigId ? await times(3, () => b.get(`/v1/items/${encodeURIComponent(bigId.id)}/raw?part=resp&offset=1000&length=65536`)) : [NaN];
-  // A fresh store per level: the first burp_api call syncs the whole history.
-  const fresh = mkdtempSync(join(root, `l${level}-`));
-  const mcp = await startMcp(join(burp.home, 'bridge.json'), fresh);
-  let first = NaN, reopen = NaN, scan = NaN;
-  try {
-    first = (await mcp.call('burp_api', {})).ms;
-    const s = await mcp.exec(`return burp.assertAbsent('bwrp-e2e-never-sent', {}, { in: ['resp.body'] }).scannedItems;`, 120_000);
-    scan = s.ms;
-  } finally {
-    await mcp.close();
+  // A fresh store each time: the first burp_api call syncs the whole history. --repeat N
+  // takes the median of N first syncs, which vary by about a second at 100,000 items.
+  const firsts: number[] = [];
+  let fresh = '';
+  let reopen = NaN, scan = NaN;
+  for (let r = 0; r < repeat; r++) {
+    fresh = mkdtempSync(join(root, `l${level}-`));
+    const mcp = await startMcp(join(burp.home, 'bridge.json'), fresh);
+    try {
+      firsts.push((await mcp.call('burp_api', {})).ms);
+      if (r === repeat - 1) {
+        const s = await mcp.exec(`return burp.assertAbsent('bwrp-e2e-never-sent', {}, { in: ['resp.body'] }).scannedItems;`, 120_000);
+        scan = s.ms;
+      }
+    } finally {
+      await mcp.close();
+    }
   }
+  firsts.sort((x, y) => x - y);
+  const first = median(firsts);
+  if (repeat > 1) console.log(`first syncs at ${level}: ${firsts.map(fmt).join(', ')}`);
   const again = await startMcp(join(burp.home, 'bridge.json'), fresh);
   try {
     reopen = (await again.call('burp_api', {})).ms;

@@ -101,6 +101,11 @@ export function deferredMessage(head: Buffer, len: number, off: number): Message
 const PENDING_GIVE_UP_MS = 5 * 60_000;
 const PENDING_REFETCH_PER_SYNC = 50;
 const SCHEMA_VERSION = 4;
+/**
+ * Items asked of the bridge per sync request: its maximum. Each proxy page costs one pass of
+ * Montoya over the whole history, so fewer, larger pages make a first sync faster.
+ */
+const SYNC_PAGE = 1000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -555,7 +560,7 @@ export class Store {
     const lastSeq = () => this.ordered.at(-1)?.seq ?? 0;
     for (const stream of ['proxy', 'log'] as const) {
       for (;;) {
-        const batch = await bridge.history(stream, this.cursors[stream], 500);
+        const batch = await bridge.history(stream, this.cursors[stream], SYNC_PAGE);
         if (batch.length === 0) break;
         this.transaction(() => {
           for (const w of batch) {
@@ -575,7 +580,7 @@ export class Store {
     this.stmts.setMeta.run('instance_id', meta.instanceId);
 
     for (;;) {
-      const batch = await bridge.ws(this.cursors.ws, 500);
+      const batch = await bridge.ws(this.cursors.ws, SYNC_PAGE);
       if (batch.length === 0) break;
       this.transaction(() => {
         for (const w of batch) {
