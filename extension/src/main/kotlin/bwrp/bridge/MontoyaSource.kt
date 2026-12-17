@@ -131,7 +131,9 @@ class MontoyaSource(
             request = MontoyaMessage(request.toByteArray(), request.bodyOffset()),
             response = response?.let { MontoyaMessage(it.toByteArray(), it.bodyOffset()) },
             notes = notes,
-            agent = if (Agent.ofHistory(agent(), notes, p.listenerPort()) || marks?.isMarked(p.id()) == true) Agent.LABEL else null,
+            // Our note or the listener port only: the proxy handler's message ids are not
+            // history ids, so matching them here labelled other people's requests.
+            agent = if (Agent.ofHistory(agent(), notes, p.listenerPort())) Agent.LABEL else null,
         )
     }
 }

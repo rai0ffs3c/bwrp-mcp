@@ -6,7 +6,7 @@
 //   BWRP_BRIDGE_FILE another bridge.json path
 //   BWRP_BRIDGE_URL + BWRP_BRIDGE_TOKEN  an explicit bridge
 //   BWRP_FIXTURE     a recorded NDJSON fixture instead of Burp (demo, tests; in-memory store)
-//   BWRP_HOME        where evidence databases live (default ~/.bwrp)
+//   BWRP_HOME        where evidence databases and bridge.json live (default ~/.bwrp)
 
 import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -141,7 +141,13 @@ if (isEntry) {
   const server = createServer({
     bridge: env.BWRP_FIXTURE
       ? { kind: 'fixture', path: env.BWRP_FIXTURE }
-      : { kind: 'http', file: env.BWRP_BRIDGE_FILE, url: env.BWRP_BRIDGE_URL, token: env.BWRP_BRIDGE_TOKEN },
+      : {
+          kind: 'http',
+          // Same rule as the extension: BWRP_HOME moves bridge.json along with the evidence store.
+          file: env.BWRP_BRIDGE_FILE ?? (env.BWRP_HOME ? join(env.BWRP_HOME, 'bridge.json') : undefined),
+          url: env.BWRP_BRIDGE_URL,
+          token: env.BWRP_BRIDGE_TOKEN,
+        },
     root: env.BWRP_FIXTURE ? null : (env.BWRP_HOME ?? join(homedir(), '.bwrp')),
   });
   await server.connect(new StdioServerTransport());

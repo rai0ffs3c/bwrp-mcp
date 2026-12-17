@@ -26,6 +26,6 @@ the requests, and `{ agent: true | false }` filters by it.
 | `BWRP_BRIDGE_FILE` | Read the bridge URL and token from another file |
 | `BWRP_BRIDGE_URL`, `BWRP_BRIDGE_TOKEN` | Use an explicit bridge |
 | `BWRP_FIXTURE` | Serve a recorded NDJSON fixture instead of Burp (in-memory store) |
-| `BWRP_HOME` | Where evidence databases live (default `~/.bwrp`) |
+| `BWRP_HOME` | Where evidence databases and `bridge.json` live (default `~/.bwrp`); the extension writes `bridge.json` there too |
 
 Requires Node.js 24 or later.

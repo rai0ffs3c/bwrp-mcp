@@ -11,6 +11,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "demo/**/*.ts", "bench/**/*.ts"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "demo/**/*.ts", "bench/**/*.ts", "e2e/**/*.ts"],
   "exclude": ["src/burp-api.d.ts"]
 }

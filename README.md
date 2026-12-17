@@ -41,6 +41,7 @@ and tests without Burp.
 | `server/src/output.ts` | 12 KB output ceiling with overflow handles |
 | `server/src/runtime.ts`, `worker.ts`, `isolated.ts` | Execution runtime, its worker thread, and the watchdog around it |
 | `server/bench/bench.ts` | Large-project benchmark (`npm run bench -- 100000`) |
+| `server/e2e/` | End-to-end test against a headless Burp (`npm run e2e`); measurements in `RESULTS.md` |
 | `skills/bwrp-mcp/SKILL.md` | Skill: how an agent should use Bwrp MCP, with tested recipes |
 | `server/demo/compare.ts` | Side-by-side demo against a port of PortSwigger's serialiser |
 | `server/demo/live-check.ts` | End-to-end check against a running Burp (aggregates only) |
@@ -133,7 +134,27 @@ submission.
 | `BWRP_BRIDGE_FILE` | Read the bridge URL and token from another file |
 | `BWRP_BRIDGE_URL`, `BWRP_BRIDGE_TOKEN` | Use an explicit bridge |
 | `BWRP_FIXTURE` | Serve a recorded fixture instead of Burp (in-memory store) |
-| `BWRP_HOME` | Where evidence databases live (default `~/.bwrp`) |
+| `BWRP_HOME` | Where evidence databases and `bridge.json` live (default `~/.bwrp`); the extension writes `bridge.json` there too |
+
+### End-to-end test
+
+`npm run e2e` (in `server/`) runs the whole chain against a real Burp: it starts a local
+HTTP target, launches Burp headless with a temporary data dir and the extension on the
+classpath, sends about 1,000 requests through a human and an agent proxy listener, and
+checks the results through the MCP server over stdio (counts, byte-exact bodies, a deferred
+3 MiB body, assertAbsent coverage, byteOffset, agent labels, an out-of-scope send). The
+Burp in use, its settings and `~/.bwrp/bridge.json` are not touched: the test Burp gets its
+own `BWRP_HOME`. Without a licence in that data dir Burp starts as Community Edition, which
+is enough for proxy history.
+
+```bash
+cd extension && ./gradlew build && cd ../server && npm run e2e
+```
+
+`npm run e2e -- --measure 1000,10000,100000` also times Montoya through the bridge at each
+history size. `BURP_JAR` and `BURP_JAVA` point at another Burp install. The extension reads
+`BWRP_AGENT_PORTS` to seed the agent listener ports of a project that has none, for headless
+runs like this one.
 
 ### Agent guidance
 

@@ -16,7 +16,8 @@
     "test": "node --test --test-timeout=120000 test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "bench": "node bench/bench.ts",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "e2e": "node e2e/run.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

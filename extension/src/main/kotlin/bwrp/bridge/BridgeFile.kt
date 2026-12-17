@@ -8,9 +8,17 @@ import java.time.Instant
 
 /**
  * ~/.bwrp/bridge.json tells the MCP server where the bridge listens and which token to send.
- * Written atomically with mode 0600 inside a 0700 directory.
+ * Written atomically with mode 0600 inside a 0700 directory. BWRP_HOME moves it (as it moves
+ * the server's evidence store), so a second Burp, such as the end-to-end test's, does not
+ * replace the bridge file of the Burp in use.
  */
-class BridgeFile(private val dir: Path = Path.of(System.getProperty("user.home"), ".bwrp")) {
+class BridgeFile(private val dir: Path = defaultDir()) {
+    companion object {
+        fun defaultDir(): Path =
+            System.getenv("BWRP_HOME")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+                ?: Path.of(System.getProperty("user.home"), ".bwrp")
+    }
+
     val path: Path get() = dir.resolve("bridge.json")
 
     fun write(url: String, token: String, instanceId: String, burpVersion: String) {

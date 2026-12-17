@@ -28,6 +28,9 @@ class BwrpBridgeExtension : BurpExtension {
         val httpRegistration = api.http().registerHttpHandler(log)
         val settings = BwrpSettings(ProjectKeyValue(api.persistence().extensionData()))
         migrateSettingsPage(api, settings)
+        // Headless Burp has no settings page: BWRP_AGENT_PORTS seeds the agent listener ports
+        // of a project that has none yet (the end-to-end test uses it). The tab still wins.
+        System.getenv("BWRP_AGENT_PORTS")?.let { if (settings.current().ports.isEmpty() && Agent.parsePorts(it).isNotEmpty()) settings.setPorts(it) }
         val agentHandler = AgentProxyHandler(settings::current)
         val proxyRegistration = api.proxy().registerRequestHandler(agentHandler)
         val proxyResponseRegistration = api.proxy().registerResponseHandler(agentHandler)
