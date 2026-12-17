@@ -196,8 +196,8 @@ try {
   }
   if (rows.length) {
     const table = [
-      '| Items | `/v1/meta` | Item by id, median / p95 | History page (1000) | 64 KiB slice of 3 MiB body | MCP first sync | MCP reopen + sync | Scan all bodies | Burp RSS |',
-      '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| Items | `/v1/meta` | Item by id, median / p95 | First page (500) | Last page (1000) | 64 KiB slice of 3 MiB body | MCP first sync | MCP reopen + sync | Scan all bodies | Burp RSS |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
       ...rows,
     ].join('\n');
     console.log(`\n${table}`);
@@ -227,6 +227,8 @@ async function measure(burp: BurpRun, level: number, root: string): Promise<stri
   const meta = await times(5, () => b.get('/v1/meta'));
   const ids = Array.from({ length: 20 }, (_, i) => 1 + Math.floor(((i + 0.5) / 20) * (level - 1)));
   const item = await times(ids.length, (i) => b.get(`/v1/items/${encodeURIComponent(`p:${ids[i]}`)}`));
+  // The first page is what a first sync asks for most often: everything is after the cursor.
+  const first500 = await times(3, () => b.get('/v1/history?stream=proxy&after=0&limit=500'));
   const page = await times(3, () => b.get(`/v1/history?stream=proxy&after=${Math.max(0, level - 1000)}&limit=1000`));
   const bigId = JSON.parse((await b.get('/v1/history?stream=proxy&after=0&limit=1000')).text.split('\n').find((l) => l.includes('"/big"')) ?? 'null');
   const slice = bigId ? await times(3, () => b.get(`/v1/items/${encodeURIComponent(bigId.id)}/raw?part=resp&offset=1000&length=65536`)) : [NaN];
@@ -247,7 +249,7 @@ async function measure(burp: BurpRun, level: number, root: string): Promise<stri
   } finally {
     await again.close();
   }
-  const row = `| ${level.toLocaleString('en-US')} | ${fmt(median(meta))} | ${fmt(median(item))} / ${fmt(p95(item))} | ${fmt(median(page))} | ${fmt(median(slice))} | ${fmt(first)} | ${fmt(reopen)} | ${fmt(scan)} | ${rssMb(burp.pid) ?? '?'} MB |`;
+  const row = `| ${level.toLocaleString('en-US')} | ${fmt(median(meta))} | ${fmt(median(item))} / ${fmt(p95(item))} | ${fmt(median(first500))} | ${fmt(median(page))} | ${fmt(median(slice))} | ${fmt(first)} | ${fmt(reopen)} | ${fmt(scan)} | ${rssMb(burp.pid) ?? '?'} MB |`;
   console.log(row);
   return row;
 }

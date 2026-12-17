@@ -78,9 +78,7 @@ class MontoyaSource(
     }
 
     override fun proxyAfter(afterId: Long, limit: Int): List<WireItem> =
-        api.proxy().history(ProxyHistoryFilter { it.id() > afterId })
-            .sortedBy { it.id() }
-            .take(limit)
+        HistoryWindow.page(afterId, limit, { it.id().toLong() }) { keep -> api.proxy().history(ProxyHistoryFilter { keep(it) }) }
             .map(::wire)
 
     override fun logAfter(afterSeq: Long, limit: Int): List<WireItem> = log.after(afterSeq, limit)

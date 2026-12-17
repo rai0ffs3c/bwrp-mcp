@@ -145,7 +145,8 @@ export function findBurp(env = process.env): { paths: BurpPaths } | { missing: s
   const app = [MAC_APP, MAC_PRO_APP].find((a) => existsSync(join(a, 'Resources', 'app', 'burpsuite.jar')));
   const jar = env.BURP_JAR ?? (app ? join(app, 'Resources', 'app', 'burpsuite.jar') : undefined);
   const java = env.BURP_JAVA ?? (app ? join(app, 'Resources', 'jre.bundle', 'Contents', 'Home', 'bin', 'java') : undefined);
-  const extension = join(REPO, 'extension', 'build', 'libs', 'bwrp-mcp.jar');
+  // BWRP_EXTENSION_JAR compares builds, such as a baseline jar against the working tree's.
+  const extension = env.BWRP_EXTENSION_JAR ?? join(REPO, 'extension', 'build', 'libs', 'bwrp-mcp.jar');
   if (!jar || !existsSync(jar)) return { missing: 'Burp Suite not found: set BURP_JAR (burpsuite.jar) and BURP_JAVA' };
   if (!java || !existsSync(java)) return { missing: `no Java at ${java}: set BURP_JAVA` };
   if (!existsSync(extension)) return { missing: `${extension} is missing: run ./gradlew build in extension/` };
