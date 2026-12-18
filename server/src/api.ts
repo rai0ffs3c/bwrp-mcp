@@ -214,6 +214,41 @@ function byteOffset(p: { text: string; enc: 'latin1' | 'utf8' | null }, index: n
 }
 
 /** WHATWG URL parsing for scripts (the sandbox has no URL class). */
+/**
+ * Format slips in a request an agent wrote that Burp's Repeater would fix on Send but send()
+ * delivers as given: bare LF line endings in the head, no blank line after the headers, and a
+ * Content-Length that does not match the body. The request is still sent: a mismatch may be the
+ * point of the test (request smuggling), so these are warnings, not errors.
+ */
+export function formatWarnings(raw: Buffer): string[] {
+  const out: string[] = [];
+  const crlf = raw.indexOf('\r\n\r\n');
+  const lf = raw.indexOf('\n\n');
+  let headEnd: number;
+  let bodyStart: number;
+  if (crlf >= 0 && (lf < 0 || crlf < lf)) [headEnd, bodyStart] = [crlf, crlf + 4];
+  else if (lf >= 0) [headEnd, bodyStart] = [lf, lf + 2];
+  else {
+    [headEnd, bodyStart] = [raw.length, raw.length];
+    out.push('the head has no blank line (CRLF CRLF) after the headers: the server will wait for the rest of the request');
+  }
+  const head = raw.subarray(0, headEnd).toString('latin1');
+  const bareLf = (raw.subarray(0, bodyStart).toString('latin1').match(/(?<!\r)\n/g) ?? []).length;
+  if (bareLf > 0) {
+    out.push(`the head has ${bareLf} bare LF line ending(s): send() delivers them as given (Repeater would turn them into CRLF), and many servers reject them; use \\r\\n`);
+  }
+  const bodyLen = raw.length - bodyStart;
+  const cls = [...head.matchAll(/^content-length:[ \t]*(.*?)[ \t]*\r?$/gim)].map((m) => m[1]);
+  const chunked = /^transfer-encoding:.*chunked/im.test(head);
+  if (cls.length > 1) out.push(`the head has ${cls.length} Content-Length headers`);
+  else if (cls.length === 1 && !chunked && cls[0] !== String(bodyLen)) {
+    out.push(`Content-Length is ${JSON.stringify(cls[0])} but the body is ${bodyLen} bytes: send() does not fix it (Repeater would); set it to ${bodyLen} unless the mismatch is the test`);
+  } else if (cls.length === 0 && !chunked && bodyLen > 0) {
+    out.push(`the body is ${bodyLen} bytes but there is no Content-Length or chunked Transfer-Encoding: the server cannot tell where it ends`);
+  }
+  return out;
+}
+
 function parseUrl(raw: unknown) {
   if (typeof raw !== 'string') throw new ApiError('BAD_ARGUMENT', 'parseUrl takes a string');
   let u: URL;
@@ -691,8 +726,12 @@ export class HostApi {
 
   send(arg: unknown) {
     const input = this.sendInput(arg);
+    // A replay of a recorded request ({ from } alone) is sent as Burp saw it: nothing to warn about.
+    const a = arg as { raw?: unknown; rawB64?: unknown };
+    const warnings = a.raw !== undefined || a.rawB64 !== undefined ? formatWarnings(input.raw) : [];
     const w = this.waitingForHuman(() => this.bridged((b) => b.send(input)));
-    return this.get(this.store.put(w).id);
+    const item = this.get(this.store.put(w).id);
+    return warnings.length > 0 ? { ...item, warnings } : item;
   }
 
   /** A bridge call that may wait for a human in Burp: that wait does not count against the script. */

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { HostApi } from '../src/api.ts';
+import { HostApi, formatWarnings } from '../src/api.ts';
 import { FixtureBridge, HttpBridge } from '../src/bridge.ts';
 import { runScript } from '../src/sandbox.ts';
 import { Store } from '../src/store.ts';
@@ -46,6 +46,32 @@ test('send delivers the exact bytes, returns the recorded item and stores it', a
   assert.equal(sent[0].query.port, '443');
   const q = await run(`return burp.query({ source: ['bwrp'] }).items.map(i => i.id);`);
   assert.deepEqual(q.result, [id]);
+});
+
+test('send warns about format slips in raw input but still sends the bytes as given', async (t) => {
+  const { fake, run } = await setup(t);
+  const bad = 'POST /api/x HTTP/1.1\nHost: app.example.com\nContent-Length: 5\n\n{"a":"ü"}';
+  const good = 'POST /api/x HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 10\r\n\r\n{"a":"ü"}';
+  const r = await run(`const h = { host: 'app.example.com' };
+    return [burp.send({ raw: ${JSON.stringify(bad)}, ...h }).warnings, 'warnings' in burp.send({ raw: ${JSON.stringify(good)}, ...h })];`);
+  assert.equal(r.ok, true, JSON.stringify(r.error));
+  const [warnings, goodHasKey] = r.result as [string[], boolean];
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /4 bare LF/);
+  assert.match(warnings[1], /Content-Length is "5" but the body is 10 bytes/);
+  assert.equal(goodHasKey, false);
+  const sent = await fake.get<Sent[]>('sent');
+  assert.ok(Buffer.from(sent[0].raw_b64, 'base64').equals(Buffer.from(bad, 'utf8')));
+});
+
+test('formatWarnings: blank line, body framing, chunked and duplicate Content-Length', () => {
+  const w = (s: string) => formatWarnings(Buffer.from(s, 'utf8'));
+  assert.deepEqual(w('GET / HTTP/1.1\r\nHost: a\r\n\r\n'), []);
+  assert.match(w('GET / HTTP/1.1\r\nHost: a\r\n').join(), /no blank line/);
+  assert.match(w('POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1').join(), /no Content-Length/);
+  assert.deepEqual(w('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nx=1\r\n0\r\n\r\n'), []);
+  assert.match(w('POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\ncontent-length: 3\r\n\r\nx=1').join(), /2 Content-Length headers/);
+  assert.deepEqual(w('POST / HTTP/1.1\r\nHost: a\r\nContent-Length:  3 \r\n\r\nx=1'), []);
 });
 
 test('send({ from }) replays the original request unchanged', async (t) => {

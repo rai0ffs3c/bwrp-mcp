@@ -121,10 +121,18 @@ approval does not count against your timeout.
 
 ```js
 // needs live Burp
-const raw = burp.rawRequest('p:42').text.replace('role=user', 'role=admin');
+const old = burp.rawRequest('p:42').text;
+const [head, body] = [old.slice(0, old.indexOf('\r\n\r\n')), old.slice(old.indexOf('\r\n\r\n') + 4)];
+const nb = body.replace('role=user', 'role=admin');
+const raw = head.replace(/^Content-Length:.*$/im, `Content-Length: ${burp.util.byteLength(nb)}`) + '\r\n\r\n' + nb;
 const r = burp.send({ raw, from: 'p:42' });
-return { id: r.id, status: r.status, len: r.resp && r.resp.body.len };
+return { id: r.id, status: r.status, len: r.resp && r.resp.body.len, warnings: r.warnings };
 ```
+
+- `send()` delivers the bytes as given; Repeater's fixes do not apply. End lines with `\r\n`,
+  end the headers with a blank line, and update Content-Length (in bytes) after editing a body.
+  `r.warnings` flags each of these when you got one wrong; the request was still sent, so say
+  so if a warning makes the response doubtful.
 
 - The approval dialog offers once, the host for the session, or all requests for the session;
   the human may also have turned approval off or auto-approved some targets in Burp's Bwrp MCP

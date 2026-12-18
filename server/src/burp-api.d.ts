@@ -175,8 +175,11 @@ declare const burp: {
    * recorded item (source "bwrp"), also stored for later queries. Give the request as `raw`
    * text (sent as UTF-8, byte for byte), `rawB64`, or `from` an item id to replay it unchanged;
    * host/port/secure default to that item's. http2: undefined lets Burp negotiate.
+   * Unlike Repeater, send() fixes nothing: for `raw`/`rawB64` input, `warnings` lists bare LF
+   * line endings, a missing blank line after the headers, or a Content-Length that does not
+   * match the body. The request was still sent; check warnings before trusting the response.
    */
-  send(req: SendInput): Item;
+  send(req: SendInput): Item & { warnings?: string[] };
   /** Opens a Repeater tab with the request (nothing is sent). */
   repeater(req: SendInput & { name?: string }): { ok: true; name: string };
   /** The exact request bytes of an item as text, to edit and pass to send({ raw }). */
