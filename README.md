@@ -147,3 +147,7 @@ mkdir -p ~/.claude/skills && cp -r skills/bwrp-mcp ~/.claude/skills/
 ## Design
 
 See the design doc: architecture, API, truncation rules, security model and milestones.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
