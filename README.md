@@ -4,29 +4,6 @@ A Code Mode MCP server for Burp Suite. The agent writes a short script that runs
 the Burp history; only what the script prints comes back into the context. History is
 never truncated at the source, and absence claims come with coverage numbers.
 
-Status: **M4** (hardening, large projects, packaging). Script execution runs in a worker
-thread under a watchdog, so host-side work that never ends (a catastrophic regex) costs one
-TIMEOUT, not the server. On a synthetic 100,000-item project (1.1 GB of messages) a new
-session opens in 0.35 s and an exhaustive absence check over all bodies takes about 4 s. The Burp
-extension, Bwrp MCP (Kotlin), serves byte-exact proxy history and records Repeater/Intruder/Scanner
-traffic; messages over 1 MiB are deferred (head + true length; body read by range). The
-MCP server mirrors it into a SQLite evidence store per Burp project
-(`~/.bwrp/projects/<key>/evidence.db`), runs agent scripts in a sandbox, and logs every
-run so findings can cite a `run_id`. Agent requests leave Burp only through `burp.send`:
-the target must be in Burp's target scope, and a human approves each request in a Burp
-dialog (once, for a host, or for all requests this session). Agents read the target scope
-(`burp.scope`, the `inScope` filter) and Burp's settings (`burp.config`, secrets redacted).
-Changing either needs "Enable tools that can edit your config" in the **Bwrp MCP** tab and is
-approved the same way; settings that load extensions or Bambdas are always refused.
-
-The **Bwrp MCP** suite tab, laid out like Burp's own MCP tab, holds everything: an Enabled
-switch (off: the agent gets `BRIDGE_DOWN`), whether requests and config changes need approval,
-auto-approved targets (`example.com`, `localhost:8080`, `*.api.com`; still scope-checked),
-this session's approvals with a Revoke button, the agent listener ports, the bridge status, and
-a log of the agent's requests and changes. Settings are saved with the Burp project; every
-request or change let through without a dialog is also logged in the extension's output. A synthetic fixture (`fixtures/history.ndjson`) still drives the demo
-and tests without Burp.
-
 ## Layout
 
 | Path | What |
